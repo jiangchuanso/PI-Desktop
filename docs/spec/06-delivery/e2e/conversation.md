@@ -34,6 +34,28 @@ Click the production Composer Stop button for a Native Pi source. Let abort succ
 
 ## E2E-FILE-LINES — File Manager selections in Composer
 
+For a compatible File Manager, drag a regular file from its tree to the real
+Composer across the two Electron web contents. Check that one removable file
+card appears without sending or copying bytes, existing draft text survives,
+and the source file remains in place. Cancel with Escape and drop outside the
+Composer. Neither action may add a card. Start a new drag after each attempt
+and verify it can still add the correct file. The Host regression test also
+starts two drags before redeeming either and checks that each token resolves
+only its own file once. Repeat on a local secondary project
+folder and verify native OS file drops and local tree moves still work. In a
+blocked Composer, verify the target stays inactive. Switch to an isolated
+worktree session and confirm dropping a file from the project checkout leaves
+the draft untouched. While a drop waits for the Host session read, switch
+from A to B and back to A. The old drop must not add a card or leave a stored
+reference. A new drag in A must still work. The race is covered deterministically
+by `file-manager-composer-drag.test.mjs`.
+
+On macOS, set `PI_FILE_MANAGER_TEST_NATIVE_DRAG=1` for the installed-package
+journey below. It uses the real side-panel launcher and native mouse input;
+the isolated fixture must be foregrounded and allowed to post events.
+`PI_FILE_MANAGER_DRAG_EVIDENCE_DIR` optionally captures the window before
+and after the drop and the resulting Composer card.
+
 Install the File Manager normally. In a temporary local project, open a source
 file with two distinct lines and select both. Verify **Add to chat** adds one
 removable `gpt.py (85:86)` chip
@@ -3715,6 +3737,23 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   the candidate Electron gate per `AGENTS.md` §16 before landing, and validate
   additional OS/hardware combinations and real conversations manually.
 
+## E2E-CHAT-compaction-summary: Inspect a checkpoint in the transcript
+
+- **Preconditions**: A session has two summarized checkpoints, a retained-tail
+  fallback and an unsummarized checkpoint. A live mark starts without text.
+- **Steps**: Open the two summaries by pointer and keyboard. Scroll a long
+  summary while pinned and while reading older messages. Press Escape inside
+  one panel. Supply text for the live mark through normal session hydration,
+  then leave and revisit the session. Repeat in light and dark themes.
+- **Expected**: Only usable text has a disclosure. Each button controls its own
+  labelled Markdown panel; closing one returns focus without closing the other.
+  Recorded metadata is shown without placeholders. Inner scrolling does not
+  steal the transcript's position, and all summaries are collapsed on return.
+- **Specs linked**: `04-ux/08-component-spec.md` §8.4a; `04-ux/09-interaction-patterns.md` §3A.
+- **Acceptance**: C (conversation), Quality (keyboard and scroll behavior).
+- **Milestone**: M5.
+- **Status**: Automated by `node --test apps/desktop/test/compaction-summary-user-path.test.mjs`.
+
 ## E2E-164: Context compaction preserves the active task boundary
 
 - **Preconditions**: A provider fixture can complete multiple sequential tasks,
@@ -4117,10 +4156,11 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   successful empty response; no live credentials are required.
 - **Steps**: 1) Deliver a task through the real Host collaboration ledger and
   sidecar, read its successful result, and complete the coordinator summary.
-  2) Resolve the queued completion callback through the production Main input
-  resolver and run the recipient against an empty SSE response. 3) Run another
-  human request, copied completion framing, a ledger task, and a ledger message
-  against empty responses on the same recipient runtime.
+  2) Claim the completion by dispatch key; run the recipient against an empty SSE
+  response. 3) Run another human request, copied completion framing, a ledger
+  task, and a ledger message against empty responses. 4) Keep a parent turn
+  open, settle two compatible worker deliveries, then end the parent turn and
+  claim the queued reports. Dispose the recipient runtime and ask a follow-up.
 - **Expected**: The original result remains unchanged. The completion has one
   provider request, no error, one terminal lifecycle, completed ledger status,
   and no acknowledgement callback. Each ordinary input still retries once and
@@ -4130,6 +4170,10 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   on a tool batch, keeps it across a provider retry, revokes it once accepted
   user steering enters the context, and keeps the accepted silence out of the
   runtime entries and pi transcript state.
+  The two queued receipts produce one queue preview, one parent input and one
+  actual turn. The live request and restored history show the same ordered
+  worker reports as plain text without transport IDs. Each receipt remains
+  independently queryable and linked to its own originating delivery.
 - **Specs linked**: `03-runtime/02-agent-runtime.md` §5e,
   `03-runtime/08-error-codes.md`, ADR 0239 (D446 amendment)
 - **Acceptance**: C (conversation & stream), D (provenance), Quality
@@ -4174,6 +4218,30 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
 - **Milestone**: M6+
 - **Status**: source-contract and projection tests are automated; rendered
   pointer/keyboard validation remains runner validation
+
+## E2E-SESSION-collaboration-sidebar: Open a worker from its creator
+
+- **Preconditions**: A retained project has a creator, an idle worker, a failed
+  worker and a worker waiting for permission. A second project and temporary
+  chats also have creator/worker pairs. No plugin has opted in initially.
+- **Steps**: Enable a loaded opt-in scoped to the first project. In its history,
+  inspect the folded counts and open the permission-waiting worker directly.
+  Use the disclosure with the keyboard; selecting the creator must still open
+  the creator. Pin a worker or its creator; page through Recent with the creator
+  initially outside its limit. Switch to global scope, then disable the plugin,
+  including while a list read is still in flight.
+- **Expected**: Only same-page, unpinned, in-scope pairs nest, one level deep;
+  each session occurs at most once per list. Counts distinguish failed from
+  waiting workers. Shortcuts open the correct session, and selecting a group
+  member reveals its group. The second project and temporary chats remain flat
+  until covered. Pins retain direct access; an independently visible worker
+  stays reachable when its creator is pinned, filtered or outside the page.
+  Disabling restores the flat rows and their selection immediately; no stale
+  reply restores the group and no new collaboration-list reads are issued.
+- **Specs linked**: `04-ux/09-interaction-patterns.md` §1.6
+- **Automation**: `apps/desktop/test/sidebar-collaboration-user-path.test.mjs`
+  (renderer interaction with fixture IPC); bounded and malformed relationship
+  cases are covered by `apps/desktop/test/sidebar-collaboration.test.mjs`.
 
 ## E2E-222: Remote turn streams ordered durable events and live deltas
 

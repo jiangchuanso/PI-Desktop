@@ -887,6 +887,28 @@ journeys cover successful reads, saves and directory browsing.
   `05-security/01-security.md`, [background lifecycle ADR](../../../adr/browser-background-lifecycle.md).
 - **Status**: Automated native Chromium/service paths; isolated Desktop trial passed.
 
+## E2E-BROWSER-idle-page-release: Hidden pages nobody uses give their memory back
+
+- **Preconditions**: Dedicated worktree, reused Electron/toolchain, isolated
+  profile, an injected clock, and localhost A/B pages on different sites; A
+  holds 64 MB. No real account or paid provider requests.
+- **Steps**: Open and mute A, then select B so A is hidden. Mark A's
+  conversation busy and advance past 30 minutes, then clear it and advance to
+  just under 30 minutes, and sweep each time. Advance one more minute and sweep.
+  Snapshot A as the agent, sweep A again after 30 minutes, and select A. Hide B
+  for 90 minutes and sweep.
+- **Expected**: A stays loaded while its turn runs and until 30 minutes after.
+  The next sweep closes A's guest and renderer process; B stays the only
+  visible guest and A's tab keeps its URL. The agent's snapshot reopens A
+  hidden with its mute choice and returns A's page. Selecting A reopens it in
+  view. The selected page is never released, and B is released once hidden.
+- **Automation**: `node scripts/e2e-browser-idle-pages.mjs` and
+  `browser-idle-pages.test.mjs` (agent calls in flight, loading and audible
+  pages, concurrent reopen, navigation actions, the sweep timer).
+- **Specs**: `07-plugins/03-plugin-api.md`,
+  [idle page release ADR](../../../adr/browser-idle-page-release.md).
+- **Status**: Automated native Chromium path.
+
 ## E2E-BROWSER-audio-mute: A user mutes one Browser tab from the toolbar
 
 - **Preconditions**: Dedicated worktree, reused Electron/toolchain, isolated
@@ -1737,6 +1759,9 @@ journeys cover successful reads, saves and directory browsing.
      `file:` tab.
   7. Click a conversation reference to `src/example.ts:42`. Confirm the host
      `file:` tab opens at line 42 even though the File Manager plugin is enabled.
+     Repeat with `sample.txt:2` containing a long sentence and an unbroken token
+     on line 2. Narrow the Work panel. Verify the preview lands on source line 2,
+     wraps both kinds of text without horizontal scrolling, and preserves indentation.
   8. Disable the File Manager plugin. Confirm the view disappears from the menu
      and the panel. Click a project file path in the conversation; the host
      should enable the bundled plugin and open that file in its view.
@@ -2464,6 +2489,27 @@ are withdrawn with ADR 0165.
   failed assistant before compaction, and reuse one visible assistant message
   through successful recovery. Terminal failure and Stop retain their existing
   closure behavior. Covered by the parameterized runtime overflow user-path test.
+
+## E2E-SIDECAR-idle-runtime-release-keeps-cache-prefix: Idle runtimes are released and rebuild without a cache reset (#2798)
+
+- Fixture: production AgentSidecar and isolated Host, official Pi Flash binding
+  with thinking, and a child-process fetch boundary redirected to local HTTP/SSE.
+  The harness persists assistant and tool rows by Electron main's rules.
+- Run a two-turn session whose first turn reads a workspace file, so its history
+  holds thinking, a tool call, and a tool result; its runtime is kept.
+- Run the same first turn in a second session. While the first session has a
+  turn in flight, release idle runtimes: only the second session is released,
+  stderr records the release, and the sidecar reports one live runtime.
+- Send the second session its next prompt. The sidecar rebuilds its runtime from
+  the transcript, and the first request of the new turn extends the last request
+  of the earlier turn byte for byte with the same tool declarations, as the kept
+  session's does.
+- Automated: `pnpm test:e2e:sidecar-idle-release` with built
+  shared/host-runtime/agent-runtime and the candidate Host binary;
+  `idle-runtimes.test.ts` covers the TTL, in-flight requests, pins, and release
+  races; `pi-anthropic-message-threads.test.ts` covers the message thread a
+  rebuilt runtime continues. The release RPC used by the fixture exists only
+  under `PI_DESKTOP_PLAN_UI_PROBE=1`.
 
 ## E2E-262: Transcript positioned file references open and scroll the host file viewer
 

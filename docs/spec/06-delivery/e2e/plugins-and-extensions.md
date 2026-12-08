@@ -2555,7 +2555,10 @@ window; opening a normal panel afterward must still work.
   and autonomous callback loops fail closed. A `spawn` naming a model the user
   has not enabled for AI delegation is refused with `PERMISSION_DENIED` before
   a worker exists, while omitting `modelKey` — or naming the default model's
-  own key — still inherits. Unrelated sessions and the
+  own key — still inherits. An explicit supported `thinkingLevel` is persisted
+  before the worker's first task and appears in its spawn receipt and status;
+  an unsupported level is rejected without creating a worker, while omission
+  keeps the parent's existing inherited level. Unrelated sessions and the
   existing Task family are unchanged, and no localhost MCP call or token
   access occurs. Bursts of worker notifications serialize and coalesce
   session-list refreshes while preserving the final worker list and the
@@ -3702,6 +3705,39 @@ plugin-form fixtures in an isolated temporary directory at runtime.
 - **Status**: Covered by the existing HTTP client integration fixture and a
   focused component-render validation; no live IDA process required.
 
+## E2E-MCP-HTTP-session-expiry — An expired HTTP session recovers without Test connection
+
+- **Preconditions**: An isolated real host-core registry and a loopback Streamable
+  HTTP server with an explicitly controlled session registry. No provider or IDE
+  credentials are needed; the user's home and running Desktop are not used.
+- **Steps**:
+  1. Save the HTTP server through `mcp.upsert`, read `mcp.active`, assemble its
+     tools with the real user MCP runtime, and call the discovered tool.
+  2. Delete the server-side session while keeping its endpoint available; call
+     the tool, observe its failure and automatic session repair, then make a
+     separate explicit call without searching or testing the connection.
+  3. Reject another call, verify bounded repair without tool replay, restore the
+     server and call again. Also execute an echo but replace its HTTP response
+     with a generic `404`; verify one execution and a preserved failure. Disable
+     the server through the real registry and try once more.
+  4. In focused integration coverage, hold old replies and recovery initialization
+     to exercise concurrency, cancellation, close, configuration/scope changes,
+     both orderings of an expired settings probe and pending call, completed
+     background recovery after caller cancellation/timeout, removed tools, and
+     the original call deadline.
+- **Expected**: One fresh initialization without the stale id, refreshed tool
+  catalog and ready status. The failed call remains failed and is never resent,
+  whether the `404` was genuine session expiry or a generic post-execution
+  failure. Separate explicit calls reuse the new session; concurrent failures
+  share recovery. No retry loop, stale connection resurrection, dispatch after
+  disablement, or replay of an accepted execution.
+- **Specs**: 07-plugins/01-plugin-system §12.2; ADR 0038; ADR 0056.
+- **Acceptance**: E — Tools and permissions; G — Plugin lifecycle; Quality.
+- **Milestone**: Maintenance.
+- **Status**: Automated by `pnpm test:e2e:mcp-session-expiry` using real registry
+  RPC, the production user MCP runtime/client, and loopback HTTP. Boundary
+  coverage: `mcp-http-session-expiry.test.mjs` and `user-mcp.test.mjs`.
+
 ## E2E-MCP-HTTP-SSE-held-open — A streamable HTTP reply lands before the server ends the stream (issue #1188)
 
 - **Preconditions**: A local mock Streamable HTTP server writes its JSON-RPC
@@ -4145,3 +4181,16 @@ for the production page in isolated Electron (load failure and retry,
 overlay detach / reattach, vanished view); `plugin-session-follow.test.mjs`
 for `revealView` ignoring sidebar pages; SDK and host-core validation tests
 for placement, scope and the sidebar transcript-selection rule.
+
+## E2E-PLUGIN-open-request-identity
+
+Distinct request ids deliver the same path to a loaded page without navigation;
+duplicate ids execute once. Cold URLs preserve Chinese names, spaces and
+reserved characters. Consumed tab restoration must leave a shared page alone,
+including A-to-B-to-A; recreation initializes a fresh page from retained state.
+Coverage: `plugin-view-open-request.test.mjs`, actual IPC handler coverage in
+`plugin-provider-catalog-ipc.test.mjs`, real sandbox lifecycle in
+`plugin-standby-user-path.test.mjs`, and `pnpm test:e2e:plan-artifact-reopen`.
+The shipped File Manager's own source verification covers legacy path callers
+and identity replay; the Desktop journey asserts visible content and draft
+preservation against the bundled asset, not only a stored tab path.

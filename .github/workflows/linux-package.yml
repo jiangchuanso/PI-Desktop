@@ -147,10 +147,18 @@ jobs:
           grep -Eq ' \./opt/PI-Desktop/pi-desktop$' <<<"$deb_contents" >/dev/null
           grep -F './opt/PI-Desktop/pi-desktop.bin' <<<"$deb_contents" >/dev/null
           grep -F './opt/PI-Desktop/lib/libstdc++.so.6' <<<"$deb_contents" >/dev/null
-          # Desktop entry + hicolor icon so Kylin/UKUI shows the app icon in the
-          # start menu and groups the running window with it.
+          # Desktop entry + full hicolor icon set so Kylin/UKUI shows the app
+          # icon in the panel, start menu and taskbar (each reads a different size).
           grep -F './usr/share/applications/pi-desktop.desktop' <<<"$deb_contents" >/dev/null
-          grep -F './usr/share/icons/hicolor/512x512/apps/pi-desktop.png' <<<"$deb_contents" >/dev/null
+          missing_icons=()
+          for size in 16 24 32 48 64 128 256 512; do
+            grep -Fq "./usr/share/icons/hicolor/${size}x${size}/apps/pi-desktop.png" <<<"$deb_contents" \
+              || missing_icons+=("$size")
+          done
+          if [ "${#missing_icons[@]}" -gt 0 ]; then
+            echo "::error::deb 缺少麒麟桌面所需 hicolor 图标尺寸: ${missing_icons[*]}"
+            exit 1
+          fi
           deb_root=$(mktemp -d)
           dpkg-deb -x "$deb" "$deb_root"
           desktop_entry="$deb_root/usr/share/applications/pi-desktop.desktop"

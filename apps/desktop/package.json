@@ -291,7 +291,7 @@
         }
       ],
       "category": "Development",
-      "icon": "build/icon.png",
+      "icon": "build/icons",
       "extraResources": [
         {
           "from": "../../target/release/pi-desktop-host-core",

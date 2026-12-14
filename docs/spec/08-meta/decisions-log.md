@@ -463,6 +463,7 @@ section mirrors only marketplace/catalog items still blocking nothing.
 | D684 | One settings destination owns one subject | **Amend D143 / D166 / D678 and see ADR 0345: the Settings directory is fifteen destinations in order — Appearance (`Palette`), Conversation (`MessageSquare`), Shortcuts (`Keyboard`), Voice (`Mic`), Behavior (`SlidersHorizontal`), Models (`Bot`), Instructions (`FileText`), Skills (`BookOpen`), MCP (`Server`), Subagents (`Sparkles`), Projects (`Archive`), System (`Monitor`), Cloud sync (`CloudDownload`), Remote Hosts (`Globe`), Info (`Info`) — in the four existing clusters. `general` and `ai` are retired: General's appearance rows become Appearance (cards Interface / Sidebar / Radial context menu / Startup) and its machine rows become System (Network / Storage / Power / Close behavior); the AI Defaults catch-all splits into Conversation (Display / Input & links) and Behavior (Session defaults / Execution / Computer use). Both retired ids stay resolvable to their successor and appear in neither the rail nor search. A card may carry one visible caption line and a destination one subtitle line; each page repeats its rail glyph at page scale on an accent-tinted fill, and the selected rail row takes an accent-tinted pill with an accent glyph. No persisted field, IPC, host protocol, or storage schema change — only which page renders which row. See E2E-SETTINGS-one-destination-one-subject and E2E-SETTINGS-retired-destination-ids-resolve.** | Two destinations had become landing places rather than subjects: General mixed theme and type with proxies, disk maintenance, sleep blockers and the close button, and the AI Defaults card had grown to thirteen rows spanning transcript presentation, composer input and run behavior. A reader could not predict which page held a setting, and with every explanation behind a help mark the only way to find one was to hover the whole page. Reordering cards cannot repair a page that owns two subjects. |
 | D685 | Composer model picker: text rail and segmented reasoning | **Amend D458: the reasoning control in the combined Composer model menu is a segmented track with a raised pill under the selected level, placed in the menu footer, instead of a rail with track dots. The native range input, its column geometry, latest-wins commits and keyboard ownership are unchanged. The model list uses a text-only source rail with one sliding marker; Escape clears a typed search before closing the menu. Renderer only. See `04-ux/08-component-spec.md` and E2E-050.** | The dot rail and colored source tiles read heavy next to compact model rows; a segmented pill and a text rail match the rest of the menu chrome. |
 | D690 | Differing spellings of one tool argument are rejected | **Amend D273: when a `Read`/`Write`/`Edit`/`BrowserPreview`/`Glob`/`Grep` call names one argument under several accepted spellings with different values, the runtime fails it with `INVALID_ARGUMENT` before execution and quotes every value; identical values still fold to one. The canonical name no longer silently wins. Runtime only: no IPC, storage, host-protocol, or schema change.** | Issue #2552: calls stored `path` with conversational junk (`Wizard.tsx here?`, `Wizard.tsx:{`) beside a clean `file_path`. Canonical-wins ran the junk path every time, and host-core never saw the clean value. Picking either spelling is a guess; naming both lets the next call send one. |
+| D692 | Preview program for test builds | **Amend D120 / D628: Settings → Info offers a preview program instead of a channel selector. Joining is a consent gate — test builds arrive first, they share local data with the release version, and a migrated data set cannot be rolled back — and it persists a per-install `updateChannel` of `beta`; leaving restores `stable` and stops future test builds. `stable` keeps `allowPrerelease = false` and GitHub's latest published release; `beta` sets `allowPrerelease = true` with an explicit `beta` provider channel. Both force `allowDowngrade = false`, because electron-updater's channel setter enables downgrades and Host data does not migrate backwards. Issue #2846.** | Preview users could only reach test builds by downloading from GitHub Releases, and an earlier decision froze one hard-coded stable rule. A bare channel dropdown buried the shared-data risk in a selection instead of naming it. |
 
 ## R. Decision rules going forward
 
@@ -8490,3 +8491,40 @@ must keep splitting are covered by `markdown-blocks.test.mjs`.
   removed. The seen record keeps the old `pi.desktop.announcement` key, so a
   release already announced is not repeated as cards. See
   `docs/spec/04-ux/05-onboarding.md` §4–§5.
+
+## 2026-12-10 — Preview program for test builds (D692)
+
+- Settings → Info → Updates gains a *preview program* row beside *Update
+  behavior*. Installs that never joined keep the previous behavior exactly.
+  *Join the preview program* and *Leave the preview program* each open a consent
+  dialog first: joining states that test builds arrive first, that they share
+  the same local data as the release version, and that once a test build has
+  upgraded or migrated that data the installation cannot go back to an older
+  version; leaving states that only release versions follow from then on and
+  that an installed test build stays until the next release ships. Joining can
+  be reversed and repeated at any time.
+- The row is a state, not a dropdown: joined installs show a joined badge and
+  the leave action, so the current program is readable without opening a menu.
+- The persisted `updateChannel` stays the single source of truth: the release
+  channel still discovers GitHub's latest published release, so a prerelease
+  install graduates to the next release. The preview channel allows
+  prereleases and therefore offers the newest published release — the test
+  build a user wants, and the release that supersedes it.
+- *Stable* still discovers GitHub's latest published release, so a prerelease
+  install graduates to the next stable. *Beta* allows prereleases and therefore
+  offers the newest published release — the beta a user wants, and the stable
+  that supersedes it.
+- Both channels force `allowDowngrade = false`. electron-updater's `channel`
+  setter turns downgrades on by itself, and switching back to *Stable* from a
+  newer beta must wait for the next stable release rather than replace the
+  installation: Host data does not migrate backwards.
+- Switching the channel reconfigures the provider, drops a notice the previous
+  channel produced, and asks the new channel for its own answer. A download that
+  is already running or already staged keeps its state (#2725). A check that was
+  in flight during the switch settles first, and the download it started is
+  cancelled before the new check runs.
+- The discovery cost of *Beta* is one 404 per check: the release ships
+  `latest*.yml` for stable and prerelease tags alike, so the `beta` channel file
+  is absent and the GitHub provider falls back to the platform's `latest*.yml`.
+- See `docs/spec/04-ux/09-interaction-patterns.md` §1.9, ADR 0022, and
+  E2E-067D.

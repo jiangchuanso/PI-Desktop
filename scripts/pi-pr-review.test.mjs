@@ -29,7 +29,7 @@ async function fixture(t) {
   };
   const s = {
     pr, pulls: [pr], runs: [run("ci", 2), run("pr-base", 1)], comments: [],
-    trigger: run("ci", 2), outputs: {},
+    trigger: run("ci", 2), outputs: {}, tasks: {},
     files: [{ filename: "save.ts", changes: 1, patch: "@@ -1 +1 @@\n+save()" }],
   };
   const api = {
@@ -77,6 +77,7 @@ async function fixture(t) {
     for (const stage of JSON.parse(s.outputs.stages)) {
       await reports.prepareStage(api.core, stage, temp);
       const task = await readFile(join(temp, "task.txt"), "utf8");
+      s.tasks[stage] = task;
       assert.ok(task.startsWith(reports.promptFor(stage)));
       assert.ok(task.includes("untrusted data"));
       await reports.saveStage({RUNNER_TEMP: temp, STAGE: stage, CONCLUSION: "success", USAGE: usage,
@@ -115,6 +116,83 @@ test("a green fork PR without an event number gets one three-part report for its
   assert.ok(!s.failure);
   assert.equal(await s.prepare(), undefined);
   assert.equal(s.comments.length, 2);
+});
+
+test("automatic review distinguishes usage context from findings without forwarding raw patches", async (context) => {
+  const state = await fixture(context);
+  state.pr.body = "Closes #567";
+  await state.prepare();
+  const story = "A reader wants to share a session. The PR proposes saving it as Markdown instead of copying each message.";
+  const summary = await state.execute({ docs: { REVIEW: JSON.stringify({ text: `Context: ${story}\nNo findings` }) } });
+  assert.match(state.tasks.docs, /context \(not a finding\).*prior vs intended outcome/i);
+  assert.match(state.tasks.docs, /Save the current session as Markdown/);
+  assert.match(summary, /after the opening answer.*usage story.*visible/i);
+  assert.match(summary, /usage context separate from findings/i);
+  assert.ok(summary.includes(story));
+  assert.doesNotMatch(summary, /\+save\(\)|Closes #567/);
+  await state.publish({ REVIEW: JSON.stringify({ text: `Check for lost edits.\n${story}\n${report.data}` }) });
+  assert.ok(state.comments[0].body.includes(story));
+  assert.ok(state.comments[0].body.includes(report.data));
+});
+
+test("a French PR carries Chinese and French through the reports, summary and fallback", async (context) => {
+  const state = await fixture(context);
+  state.pr.body = "## Summary / 概要\nImpossible de sauvegarder la session. Closes #567";
+  await state.prepare();
+  const bilingual = "中文\n保存会丢失修改。\nFrançais\nLes modifications sont perdues.";
+  const summary = await state.execute({ data: { REVIEW: JSON.stringify({ text: bilingual }) } });
+  for (const stage of ["security", "data", "docs"]) {
+    assert.match(state.tasks[stage], /Chinese only.*Chinese first.*original language/i);
+    assert.match(state.tasks[stage], /Impossible de sauvegarder/);
+  }
+  assert.match(summary, /second language.*reports/i);
+  assert.match(summary, /Chinese only.*Chinese first.*original language/i);
+  assert.doesNotMatch(summary, /reviewers' language|Impossible de sauvegarder|\+save\(\)/);
+  assert.ok(summary.includes(JSON.stringify(bilingual)));
+  await state.publish({ CONCLUSION: "failure" });
+  assert.match(state.comments[0].body, /保存会丢失修改。[\s\S]+Les modifications sont perdues/);
+});
+
+test("a Chinese PR with an English commit title gets Chinese review notices and usage labels", async (context) => {
+  const state = await fixture(context);
+  state.pr.body = "## Summary / 概要\n修复导出时文件丢失的问题。";
+  await state.prepare();
+  await state.execute();
+  await state.publish({ REVIEW: JSON.stringify({ text: "未发现阻塞问题。" }) });
+  const body = state.comments[0].body;
+  assert.match(body, /仅供参考[\s\S]+1 个文件[\s\S]+未发现阻塞问题/);
+  assert.match(body, /用量/);
+  assert.doesNotMatch(body, /Advisory only|Text patches|Token usage|Workflow run/);
+});
+
+test("Chinese partial UI reviews preserve failure notices, safe file names, usage gaps and artifact links", async (context) => {
+  const state = await fixture(context);
+  state.pr.title = "修复工作区导出按钮";
+  state.files[0].filename = "apps/desktop/src/components/Export.tsx";
+  state.files.push({ filename: "@sample.png" });
+  state.pr.changed_files = 2;
+  await state.prepare();
+  await state.execute({ docs: { CONCLUSION: "failure", USAGE: "" } });
+  assert.doesNotMatch(state.tasks.demo.split("\n\n")[0], /Chinese first/);
+  await state.publish({ REVIEW: JSON.stringify({ text: "文档检查未完成。" }) });
+  const body = state.comments[0].body;
+  assert.ok(state.failure);
+  for (const text of ["仅 1/2", "未完成的阶段** — 文档", "修改前", "修改后", "已知小计", "不完整的补丁", "/artifacts/12345"]) {
+    assert.ok(body.includes(text), text);
+  }
+  assert.doesNotMatch(body, /@sample|Incomplete stages|Partial coverage|Cache read|Generated HTML/);
+});
+
+test("a failed documentation stage cannot supply a story to the summary", async (context) => {
+  const state = await fixture(context);
+  await state.prepare();
+  const summary = await state.execute({ docs: { CONCLUSION: "failure", REVIEW: JSON.stringify({ text: "Discard this story" }) } });
+  assert.match(summary, /missing context.*inventing/i);
+  assert.match(summary, /"stage":"docs","text":null/);
+  assert.doesNotMatch(summary, /Discard this story/);
+  await state.publish({ REVIEW: JSON.stringify({ text: "The affected workflow is unknown." }) });
+  assert.match(state.comments[0].body, /Incomplete stages.*docs/);
+  assert.ok(state.failure);
 });
 
 test("a linked docs-only PR can finish when the path-filtered CI did not run", async (t) => {

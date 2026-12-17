@@ -4597,6 +4597,10 @@ D193, and D194.
   `MUTATION_RETRY_BUDGET_EXHAUSTED`. The same limit applies to recognized shell
   patch commands. No IPC, storage, host-protocol, or tool-result shape changes.
   See E2E-140 / E2E-141.
+- Per-batch correction (issue #2961): one assistant message counts once per
+  failure key (one strike or one grace), reaching the limit marks every call of
+  that batch `terminate: true`, and a landed write on the exhausted key clears
+  the pending termination. See ADR 0207.
 
 ## 2026-09-10 — Plugin desktop control requires native user consent (D377)
 

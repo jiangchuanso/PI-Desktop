@@ -46,7 +46,12 @@ directory listings or file previews indefinitely (Refs #1731).
 
 Native folder paste adds compact cards in a wrapping row above the editable
 text. Each card shows a folder icon, ellipsized name, localized Folder type,
-full-path tooltip and accessible remove button. Short names use their natural
+full-path tooltip and accessible remove button. Since D693 (#2978) the card
+wears the same outline as the composer nodes in the folder hue:
+`data-kind="dir"`, a 5% fill and 42% inset ring of `--ds-chip-hue-dir`, the
+folder icon in that hue, hover at 74%, keyboard focus at 55% and the remove
+button's 18% fill; the two-line layout, reveal action and remove behavior are
+unchanged. Short names use their natural
 width. In mixed pastes, folders keep their selection order in the row and
 regular files remain inline at the caret. A folder-only paste preserves the
 selected text. The source draft/session owns pending results and newer edits
@@ -2126,8 +2131,12 @@ Single message render — either user (plaintext) or assistant (markdown streami
   preserved hard newlines (`white-space: pre-wrap`);
   only trailing/leading composer trim is applied, never internal newline
   collapse. Serialized `@path` file references render as compact leaf-name
-  chips matching the composer node (icon + ellipsized name; canonical path in
-  the tooltip and accessible name). An image the draft named inline (`inlinePath`
+  chips matching the composer node (a badge carrying the file's extension
+  monogram, or its family glyph, plus an ellipsized name, all in the node's
+  fixed type hue — classification reads the leaf extension, image extensions
+  included, plus an attachment's `kind`/`mimeType` when the reference travels
+  as one; see `07-ui-design-system.md` §8.1; canonical path in the tooltip and
+  accessible name). An image the draft named inline (`inlinePath`
   on the attachment) renders as the same compact image chip at that position in
   the body, so a sent message keeps the order the Composer showed. An image
   attachment without a recorded position continues the message text instead of
@@ -2136,10 +2145,10 @@ Single message render — either user (plaintext) or assistant (markdown streami
   (`fs/readImageDataUrl`) in a read-only preview card above it (below it when
   the chip sits at the top), and an unresolved load leaves the chip alone. A
   referenced
-  conversation (`kind: "session"`) renders as a chat-icon chip labeled with the
-  shared reference label and the referenced title; the tooltip and accessible
-  name come from the catalog, and activating it opens that conversation
-  (§20B). Bare path tokens in message text recognize Unicode letters and
+  conversation (`kind: "session"`) renders as a chat-icon chip in the session
+  hue, labeled with the shared reference label and the referenced title; the
+  tooltip and accessible name come from the catalog, and activating it opens
+  that conversation (§20B). Bare path tokens in message text recognize Unicode letters and
   digits. In user-message prose,
   these are candidates only: show a chip after the existing `fs/resolveRef`
   lookup confirms a real file. Pending, missing, or failed lookups preserve
@@ -3566,7 +3575,7 @@ reasoning-level control.
 | New session (reasoning model) | Combined model × reasoning chip shows the model and its binding default thinking level; an unmatched model starts at Off while keeping the manual ladder available | User may select any level enabled in the model binding, or any canonical level for an unmatched model |
 | New session / switch while another session is running | textarea active, send button enabled for the destination session's own run state | Send active, Stop hidden unless the destination session itself is running with an empty draft |
 | Running | textarea and mode/model × reasoning/permission controls remain editable for the next turn; the single submit slot shows Stop only with an empty draft | Send queues text or attachments; Stop when both are empty |
-| Context checkpoint | Same as Running until durable checkpoint completion; intermediate `turn_end` does not reactivate controls. A retained-tail fallback remains Running and shows a warning toast | Same single-slot Stop/Send behavior as Running |
+| Context checkpoint | Same as Running until checkpoint completion; intermediate `turn_end` does not reactivate controls. Failure stops the request without a fallback checkpoint. | Same single-slot Stop/Send behavior as Running |
 | Permission pending | textarea disabled (per [03-permission-ux.md](03-permission-ux.md) §7) | Send disabled; Stop remains active whenever the running empty-draft condition is met |
 | Plan / Goal / planning | textarea active while idle; contract badge and permission chip visible; mode chip pulses while the live turn projects `planning` | inspect, send, or submit a contract |
 | Local Plan awaiting approval | Chat input accepts revision instructions when the displayed proposal matches the session's pending Plan. The card shows the title and artifact opener. Configuration controls stay locked. | Send revision request, approve, or reject. An empty composer keeps Stop available while the original turn finishes. |

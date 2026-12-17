@@ -437,7 +437,13 @@ no eligible rows the sidebar does not request the collaboration list.
   path to that same store transaction; sidebar and project-index handlers do
   not perform a second project navigation before session creation or selection.
   Global New Task actions pass no path, so they clear the visible workspace and
-  resolve only the temporary group.
+  resolve only the temporary group. While the active New Task is still an
+  unsent draft, either switch carries that one session into the opened group
+  (`session.moveProject`) and keeps it visible, so the session id — and the
+  composer draft keyed by it — survives any run of project switches; session
+  selection and forking opt out because they replace the visible conversation.
+  Once the first message is sent the conversation belongs to its project and
+  the target group's empty slot is resolved as before.
 - Run state, permission grants, and streamed events are keyed by session id.
   A project/tab switch does not abort a background turn or copy its events into
   the visible transcript. Background message and tool events update that
@@ -1095,14 +1101,12 @@ of their own targets.
 - `compaction_start` keeps the session running. Threshold and overflow
   `compaction_end` events remain inside the active run; only `agent_end` or
   `error` settles it. A manual-only checkpoint settles on `compaction_end`.
-- Every successful compaction shows one warning toast: earlier detail is gone,
-  and starting a fresh session is a decision only the user can make. The three
-  more specific toasts stay on top of it — a successful manual `/compact`
-  result, a warning before an overflow retry, and the fallback warning below.
-- If automatic summary generation fails but a retained-tail checkpoint is
-  persisted, `compaction_end.fallback = "retained_tail"` shows one warning
-  toast and the active run continues with reduced historical context.
-- Manual failure shows one error toast. Automatic hard/overflow failure does
+- Every successful checkpoint shows one warning toast about lost detail. A
+  manual success or an overflow retry also has a specific notification.
+- Failed automatic compaction stops the turn without appending a checkpoint,
+  including at the soft threshold. Existing `retained_tail` checkpoints can
+  still be reopened and are labeled as historical recovery windows.
+- Manual failure shows one error toast. Automatic threshold/overflow failure does
   not duplicate the assistant error with a toast; the terminal error remains
   attached to the failed turn.
 - Compaction never removes visible transcript messages. The checkpoint affects

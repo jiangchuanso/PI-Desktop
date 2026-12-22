@@ -8,6 +8,7 @@ import type { HostProcess } from "../host-process";
 import { ROUTE_LOCAL, type BackendRouter } from "../remote/backend-router";
 import { registerAgentExtensionIpc } from "../agent-extensions-ipc";
 import { readNpmPath, writeNpmPath } from "../npm-preferences";
+import type { SessionSkillScopes } from "../runtime/session-skill-scopes";
 import { registerAgentIpc } from "./agent-ipc";
 import { registerAppIpc } from "./app-ipc";
 import { registerDiagnosticsIpc } from "./diagnostics-ipc";
@@ -25,8 +26,10 @@ import { registerJevIpc } from "./jev-ipc";
 import { registerModesIpc } from "./modes-ipc";
 import type { ModeServices } from "../runtime/mode-services";
 import { createModeSkillRuntime } from "../runtime/mode-skills";
+import { resolveSessionCapabilityTarget } from "../runtime/provider-catalog";
 import { registerProviderIpc } from "./provider-ipc";
 import { registerScheduledIpc } from "./scheduled-ipc";
+import { sessionForFiles } from "../remote/workspace-file-scope";
 import { registerSessionIpc } from "./session-ipc";
 import { registerSettingsIpc } from "./settings-ipc";
 import { registerSidebarCollaborationIpc } from "./sidebar-collaboration-ipc";
@@ -88,6 +91,8 @@ export type RegisterIpcDependencies = {
   /** Host activation plus the inline-visualization switch, for runtime consumers. */
   runtimeDisabledBuiltinSkills: () => Promise<string[]>;
   completionNoticeTurns: Set<string>;
+  /** The Skill sources each admitted turn published (ADR remote-project-skills). */
+  skillScopes: SessionSkillScopes;
   /** Mode definition catalog and staged run coordination (ADR mode-definitions). */
   modeServices: ModeServices;
   liveCallService?: LiveCallService;
@@ -136,6 +141,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     completionNoticeTurns,
     isTurnDispatchable,
     sessionProjects,
+    skillScopes,
     persistenceOutbox,
     logger,
     plugins,
@@ -321,9 +327,12 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     forgetTranscriptRewriteHistory,
     stripWinLongPrefix,
     modeCatalog: dependencies.modeServices.catalog,
+    onSessionMoved: (id) => skillScopes.revoke(id),
     onSessionDeleted: (sessionId) => {
       pluginViews.closeContext({ sessionId });
       getAgentHostBridge()?.agentHost.forgetSession(sessionId);
+      dependencies.continuationCircuitBreaker?.reset(sessionId);
+      skillScopes.revoke(sessionId);
     },
   });
   registerSettingsIpc({
@@ -401,6 +410,7 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
   });
   const loadComposerTemplatesCached = createComposerTemplateLoader(logger);
   const composerCommandService = registerComposerIpc({
+    getComposerSession: (id) => sessionForFiles(getHost, id, getSidecar),
     registrar,
     userMcp,
     refreshUserMcp,
@@ -515,8 +525,14 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
     setNotificationViewingSessionId,
     optionalWorkspaceRoot,
     composerCommandService,
+    turnSkillSources: {
+      published: (sessionId, turnId) => skillScopes.published(sessionId, turnId),
+      current: (projectPath, binding) => activeUserSkills(projectPath, binding),
+    },
     loadComposerTemplatesCached,
     modeRuns: dependencies.modeServices.runs,
+    continuationCircuitBreaker: dependencies.continuationCircuitBreaker,
+    onBackgroundWorkDrained: dependencies.onBackgroundWorkDrained,
   });
 
   registerPluginIpc({
@@ -649,6 +665,16 @@ export function registerIpcHandlers(dependencies: RegisterIpcDependencies) {
       readCachedModels: async (providerId) => {
         const result: { models: ModelInfo[] } = await invokeInternal(IPC.invoke.providersListModels, [{ providerId, source: "cache" }]);
         return result.models;
+      },
+      // The same pin-or-default resolution and capabilities the next turn launches with.
+      readThinkingTarget: async ({ providerId, modelId }) => {
+        const session = { providerId: providerId ?? undefined, modelId: modelId ?? undefined };
+        const { providers, defaults } = await sessionCapabilityContext();
+        const target = resolveSessionCapabilityTarget(session, providers, defaults);
+        if (!target) return null;
+        const { supportsReasoning, supportedThinkingLevels } = enrichSession(session, providers, defaults);
+        return { providerId: target.provider.id, modelId: target.modelId, supportsReasoning, supportedThinkingLevels,
+          defaultThinkingLevel: bindingForModel(target.provider, target.modelId)?.defaultThinkingLevel };
       },
       channels: {
         sessionCreate: IPC.invoke.sessionCreate,

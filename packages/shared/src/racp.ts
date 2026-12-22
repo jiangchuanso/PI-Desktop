@@ -103,13 +103,7 @@ export const RacpRequestContextSchema = Type.Object({
 });
 export type RacpRequestContext = Static<typeof RacpRequestContextSchema>;
 
-export const WorkspaceFilesRequestSchema = Type.Object({
-  path: Type.String({ minLength: 1, maxLength: 4096 }),
-  operation: Type.Union([Type.Literal("list"), Type.Literal("read"), Type.Literal("index"), Type.Literal("resolve"), Type.Literal("image"), Type.Literal("diff"), Type.Literal("instructions")]),
-  ref: Type.Optional(Type.String({ maxLength: 4096 })),
-  mimeType: Type.Optional(Type.String({ maxLength: 256 })),
-}, { additionalProperties: false });
-export type WorkspaceFilesRequest = Static<typeof WorkspaceFilesRequestSchema>;
+export * from "./racp-workspace-files.js";
 
 /** Plugin reads carry the admitted read scope; no remote write operation exists. */
 export const WorkspacePluginFilesRequestSchema = Type.Object({
@@ -750,6 +744,7 @@ export function racpKindForAgentEvent(
       return { kind: "turn.activity", durable: false };
     case "turn_start":
     case "turn_end":
+    case "subagent_usage":
     case "status":
       return { kind: "turn.activity", durable: false };
     case "message_start":
@@ -789,6 +784,7 @@ export const LOCAL_AGENT_EVENT_TYPES: readonly AgentEvent["type"][] = [
   "turn_start",
   "turn_end",
   "usage",
+  "subagent_usage",
   "message_start",
   "message_update",
   "message_end",

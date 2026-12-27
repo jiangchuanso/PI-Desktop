@@ -6,12 +6,19 @@ import type { AgentStatus } from "./sessions.js";
 import type { MessageUsage, ToolTokenUsage, UiMessage, VoiceOrigin } from "./messages.js";
 import type { PermissionDecision, Risk } from "./permissions.js";
 import type { RacpPermissionMode } from "../racp.js";
+import type {
+  ExpertConfirmationRequest,
+  ExpertConfirmationStatus,
+  SessionTaskSlot,
+} from "../session-experts.js";
 
 export type AgentPromptRequest = {
   sessionId: string;
   content: string;
   /** Explicit user request to start a fresh builtin Goal, never inferred from text. */
   startGoal?: boolean;
+  /** Explicit user request to start a Plan task on first send from a draft. */
+  startPlan?: boolean;
   /** Host-owned collaboration delivery; its durable record supplies the input. */
   sessionMessageId?: string;
   /** Attachments are resolved by Electron main and never trusted by the sidecar. */
@@ -56,6 +63,13 @@ export type AgentPromptRequest = {
    * the Host cannot record refuses the prompt.
    */
   permissionMode?: RacpPermissionMode;
+  /**
+   * Main-process scheduled dispatch only: binds the run claimed by the
+   * scheduled runner to the durable turn as soon as `session.beginTurn`
+   * admits it. Electron ignores it unless that runner already claimed the
+   * id in this process, so a renderer or plugin cannot register run ids.
+   */
+  scheduledRunId?: string;
 };
 
 export type AgentPromptAttachment = {
@@ -132,10 +146,14 @@ export type QueuedTurnSummary = {
   position: number;
   /** Set only for promoted entries; entries arrive in delivery order. */
   priority?: number;
+  /** The immediate promotion fell back to an ordinary waiting row. */
+  promotion?: "degraded";
   createdAt: string;
 };
 
 export type AgentQueuePushRequest = {
+  /** Admit this draft with the same priority as a manually promoted row. */
+  immediateSend?: boolean;
   sessionId: string;
   content: string;
   startGoal?: boolean;
@@ -252,6 +270,7 @@ export type AskToolRequest = {
 export type PendingInteractiveRequests = {
   asks: AskToolRequest[];
   permissions: ToolPermissionRequest[];
+  confirmations?: ExpertConfirmationRequest[];
 };
 
 /** `null` means the user skipped that question or declined the whole prompt. */
@@ -277,6 +296,7 @@ export function formatAskToolOutput(
 export type AgentEvent =
   | { type: "agent_start" }
   | { type: "agent_end"; messageIds: string[] }
+  | { type: "request_idle" }
   | { type: "turn_start" }
   | { type: "usage"; usage: MessageUsage }
   | { type: "subagent_usage"; delegationId: string; originTurnId?: string; usage: MessageUsage }
@@ -310,6 +330,15 @@ export type AgentEvent =
   | ({ type: "planning_state" } & Omit<PlanningStateEvent, "sessionId">)
   | { type: "tool_permission_request"; request: ToolPermissionRequest }
   | { type: "asktool_request"; request: AskToolRequest }
+  | { type: "expert_confirmation_request"; request: ExpertConfirmationRequest }
+  | {
+      type: "expert_confirmation_resolved";
+      confirmationId: string;
+      status: ExpertConfirmationStatus;
+      actionId?: string;
+      note?: string;
+    }
+  | { type: "session_task_changed"; task: SessionTaskSlot }
   | {
       type: "compaction_start";
       reason: ContextCompactionReason;
@@ -331,6 +360,8 @@ export type AgentEvent =
   | { type: "status"; status: AgentStatus };
 
 export type AgentEventEnvelope = {
+  requestPending?: boolean;
+  requestTurnIds?: string[];
   sessionId: string;
   turnId?: string;
   ts: number;
@@ -365,6 +396,12 @@ export type SubagentLiveSummary = {
   taskTurnId?: string;
   stopRequested?: boolean;
   error?: string;
+  errorCode?: string;
+  /** Main-only delivery evidence, not another execution status. */
+  issue?: "outcome_unconfirmed" | "delivery_unconfirmed" | "report_missing" | "delivery_rejected";
+  deliveryErrorCode?: string;
+  report?: string;
+  reportKind?: SubagentDeliveryItem["reportKind"];
 };
 
 /** Settled subagent report queued for automatic delivery to the main agent. */
@@ -373,13 +410,14 @@ export type SubagentDeliveryItem = {
   agentName: string;
   status: "completed" | "failed" | "stopped" | "aborted" | "timed_out";
   report: string;
+  reportKind?: "final" | "partial" | "diagnostic";
   turns: number;
   toolCalls: number;
   durationMs: number;
   modelId?: string;
   parentToolCallId?: string;
   originTurnId?: string;
-  error?: { code?: string; message: string; resumeId?: string };
+  error?: { code?: string; message: string; resumeId?: string; charactersProduced?: number };
 };
 
 /** Explicit user cancellation; omitted IDs select this session's running delegates. */

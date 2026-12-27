@@ -13,6 +13,7 @@ import {
 } from "@pi-desktop/shared";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { openChatFind } from "../../components/ChatFind";
 import { installRendererApi } from "../../capture/renderer-api";
 import { StartupAnimation } from "../../components/StartupAnimation";
 import { StartupSplash } from "../../components/StartupSplash";
@@ -25,6 +26,7 @@ import { usePluginBrowseState } from "../plugins/browse-state";
 import { subscribeRemoteInteractions } from "../../lib/remote-interactions";
 import { startModesSync } from "../modes/modes-sync";
 import { startGoalsSync } from "../goals/goals-sync";
+import { startExpertsSync } from "../experts/experts-sync";
 import { playNotificationChime } from "../../lib/notification-sound";
 import {
   clampSidebarWidth,
@@ -450,8 +452,6 @@ export function useAppShellRuntime() {
             store.setSettingsTab(DEFAULT_SETTINGS_TAB);
             break;
           case "openSearch":
-            setSearchOpen(true);
-            break;
           case "openCommandPalette":
             setSearchOpen(true);
             break;
@@ -694,13 +694,9 @@ export function useAppShellRuntime() {
     void api.menuRendererReady().catch(() => undefined);
   }, [ready]);
 
-  // Mode catalog (Electron main) and run pushes (host-core) for the picker,
-  // the run status bar and Settings → Modes (ADR mode-definitions).
   useEffect(() => startModesSync(), []);
-
-  // The session's durable goal (issue #1995) is pushed by host-core; the
-  // composer's goal bar follows it for whichever session is on screen.
   useEffect(() => startGoalsSync(), []);
+  useEffect(() => startExpertsSync(), []);
 
   // The Host owns the prompt queue (D375); mirror it whenever the visible
   // session changes so a reload or a switch shows the durable entries.
@@ -946,6 +942,7 @@ export function useAppShellRuntime() {
       ) {
         return;
       }
+      if (shortcut.id === "findInChat") return openChatFind(e);
       if (shortcut.id === "voiceToggle" || shortcut.id === "voiceCancel") {
         if (runLiveVoiceShortcut(shortcut.id)) e.preventDefault();
         return;
@@ -966,8 +963,6 @@ export function useAppShellRuntime() {
             void runMenuCommand(id);
             break;
           case "openSearch":
-            setSearchOpen(true);
-            break;
           case "openCommandPalette":
             setSearchOpen(true);
             break;

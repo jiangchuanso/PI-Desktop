@@ -33,6 +33,7 @@ export type ComposerInputProps = {
   inputBlocked: boolean;
   pasting: boolean;
   enterToSend: boolean;
+  /** A foreground turn is actually active; the Alt+Enter shortcut steers it. */
   runActive: boolean;
   composerAc: CompletionController;
   /**
@@ -44,11 +45,14 @@ export type ComposerInputProps = {
   onCopy: (event: ClipboardEvent<HTMLDivElement>) => void;
   onPaste: (event: ClipboardEvent<HTMLDivElement>) => void;
   onAcceptCompletion: (index: number, browse?: boolean) => void;
-  onSubmit: (steering?: boolean) => void;
+  /** `promoteDraft` marks Alt+Enter so an idle queued draft can promote after normal send checks. */
+  onSubmit: (steering?: boolean, promoteDraft?: boolean) => void;
   onInsertNewline: () => void;
   onInput: (source: string, caret: number, composing: boolean) => void;
   /** Terminal-style recall; returns true when the arrow key was consumed. */
   onHistoryNavigate: (direction: "older" | "newer") => boolean;
+  /** Backspace immediately after a leading `/plan` or `/goal` chip. */
+  onBackspaceLeadingTaskChip?: () => boolean;
   onCompositionStart: () => void;
   onCompositionEnd: (event: FormEvent<HTMLDivElement>) => void;
   /**
@@ -86,6 +90,7 @@ export function ComposerInput({
   onInsertNewline,
   onInput,
   onHistoryNavigate,
+  onBackspaceLeadingTaskChip,
   onCompositionStart,
   onCompositionEnd,
   onSettledInput,
@@ -164,10 +169,21 @@ export function ComposerInput({
             // An Enter that confirms an IME candidate must commit text, never
             // send it or drive autocomplete (D125).
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            if (
+              event.key === "Backspace" &&
+              !event.shiftKey &&
+              !event.altKey &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              onBackspaceLeadingTaskChip?.()
+            ) {
+              event.preventDefault();
+              return;
+            }
             if (event.key === "Enter" && event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
               event.preventDefault();
               composerAc.close();
-              onSubmit(runActive);
+              onSubmit(runActive, true);
               return;
             }
             if (composerAc.open && event.key === "Escape") {

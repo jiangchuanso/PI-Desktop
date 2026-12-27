@@ -204,19 +204,15 @@ test("editing a queued prompt needs an empty composer and restores its draft", (
   assert.doesNotMatch(queueSlice, /text: item\.content/);
 });
 
-test("new task persists or reuses an empty session and keeps the run flag scoped", () => {
+test("new task enters an unsent in-memory draft without creating an empty session row", () => {
   const newSession = sessionSlice.match(
     /newSession: async [\s\S]*?\n    forkSession: async/,
   )?.[0] ?? "";
   assert.ok(newSession.length > 0, "newSession implementation not found");
-  assert.match(newSession, /latestSessionInScope/);
-  assert.match(newSession, /sessionIsReusableEmpty/);
-  assert.match(newSession, /persistSessionAndSelect/);
-  assert.match(newSession, /pendingNewSessionRequests/);
-  assert.doesNotMatch(newSession, /refreshSessions/);
-  // A newly selected empty session uses its own run state, so a turn still
-  // streaming in the previous session cannot leave it stuck on the stop
-  // button.
+  assert.match(newSession, /openDraft\(/);
+  assert.match(newSession, /activeSessionId: undefined/);
+  assert.match(newSession, /isRunning: false/);
+  assert.doesNotMatch(newSession, /api\.createSession/);
   assert.match(
     sessionCoordination,
     /async function persistSessionAndSelect[\s\S]*?\n    return sessionId;\n  }\n/,
@@ -232,21 +228,19 @@ test("cross-session agent_end cannot clear the active session's running flag", (
     eventsSlice.indexOf("handleAgentEvent: (envelope) => {"),
   );
   assert.match(handleEvents, /envelope\.sessionId !== get\(\)\.activeSessionId/);
-  // The cross-session branch returns before the active-session switch that
-  // sets `isRunning: false` on agent_end, so only the session-scoped
-  // runningSessions entry is updated for other sessions.
   const crossSession = handleEvents.match(
     /if \(envelope\.sessionId !== get\(\)\.activeSessionId\) \{[\s\S]*?\n    \}/,
   )?.[0] ?? "";
   assert.ok(crossSession.length > 0);
   assert.match(crossSession, /return;/);
-  const agentEnd = handleEvents.match(/case "agent_end":\s*set\(\{ isRunning: false \}\)/);
-  assert.ok(agentEnd, "active-session agent_end clears isRunning");
+  const agentEnd = handleEvents.match(/case "agent_end":\s*set\(\{ isRunning: !!envelope\.requestPending \}\)/);
+  assert.ok(agentEnd, "active-session agent_end mirrors remaining request work");
+  assert.ok(agentEnd.index > handleEvents.indexOf(crossSession) + crossSession.indexOf("return;"));
 });
 
 test("send clears the composer before the round trip and restores a rejected draft (D287)", () => {
   const submit = submitHook.match(
-    /const submit = async \(steering = false\) => \{[\s\S]*?\n  \};/,
+    /const submit = async \(steering = false, promoteDraft = false\) => \{[\s\S]*?\n  \};/,
   )?.[0] ?? "";
   assert.ok(submit.length > 0, "composer submit implementation not found");
   // The DOM value is the source of truth for what gets sent: a state update
@@ -283,16 +277,16 @@ test("send clears the composer before the round trip and restores a rejected dra
   assert.match(restore, /setCursor\(restored\.text\.length\);/);
 });
 
-test("mode slash prefixes send the trailing prompt and retain failed drafts", () => {
+test("task slash prefixes send the trailing prompt and retain failed drafts", () => {
   const submit = submitHook.match(
-    /const submit = async \(steering = false\) => \{[\s\S]*?\n  \};/,
+    /const submit = async \(steering = false, promoteDraft = false\) => \{[\s\S]*?\n  \};/
   )?.[0] ?? "";
   assert.ok(submit.length > 0, "composer submit implementation not found");
   assert.match(submit, /const commandBody =/);
-  assert.match(submit, /const isModeCommand =/);
+  assert.match(submit, /const isTaskSlashCommand =/);
   assert.match(
     submit,
-    /if \(isModeCommand && commandBody\)[\s\S]*?await runPaletteCommand\(command\.id\);[\s\S]*?const accepted = await sendPrompt\([\s\S]*?draft\.draftSnapshot\(visibleCommandBody\)[\s\S]*?if \(accepted\) draft\.clearDraftForKey\(submittedDraftKey, submittedDraftRevision, submittedDraft\);/,
+    /if \(isTaskSlashCommand && commandBody\)[\s\S]*?const accepted = await sendPrompt\([\s\S]*?taskSnapshot[\s\S]*?if \(accepted\) \{\s*draft\.clearDraftForKey\(submittedDraftKey, submittedDraftRevision, submittedDraft\);/,
   );
   assert.match(
     submit,
@@ -300,11 +294,11 @@ test("mode slash prefixes send the trailing prompt and retain failed drafts", ()
   );
   assert.match(
     submit,
-    /const submittedDraftRevision = draft\.draftRevision\(submittedDraftKey\);\s*const submittedDraft = draft\.draftSnapshot\(rawText\);[\s\S]*?draft\.clearDraftForKey\(submittedDraftKey, submittedDraftRevision, submittedDraft\);\s*const accepted = await submitWithLatestDraftRestore\(\s*submittedDraftKey,\s*\(\) => steering\s*\?\s*steerPrompt\(inlineContent, submittedDraft\)\s*:\s*sendPrompt\(\s*inlineContent,\s*submittedDraft,\s*activeSessionId \?\? undefined,\s*captureAcceptedSession,\s*\),\s*\(\) => draft\.restoreDraftForKey\(submittedDraftKey, submittedDraft\),\s*\);\s*if \(accepted\) remember\(\);/,
+    /const submittedDraftRevision = draft\.draftRevision\(submittedDraftKey\);\s*const submittedDraft = draft\.draftSnapshot\(rawText\);[\s\S]*?draft\.clearDraftForKey\(submittedDraftKey, submittedDraftRevision, submittedDraft\);\s*const accepted = await submitWithLatestDraftRestore\(\s*submittedDraftKey,\s*\(\) => steering\s*\?\s*steerPrompt\(inlineContent, submittedDraft\)\s*:\s*sendPrompt\(\s*inlineContent,\s*submittedDraft,\s*activeSessionId \?\? undefined,\s*captureAcceptedSession,\s*promoteDraft,\s*\),\s*\(\) => draft\.restoreDraftForKey\(submittedDraftKey, submittedDraft\),\s*\);\s*if \(accepted\) remember\(\);/,
   );
   assert.match(store, /draft\?: ComposerDraftSnapshot/);
   const sendPrompt = queueSlice.slice(
-    queueSlice.indexOf("sendPrompt: async (content, draft, requestedSessionId, onAccepted)"),
+    queueSlice.indexOf("sendPrompt: async (content, draft, requestedSessionId, onAccepted, immediateSend)"),
   );
   assert.match(sendPrompt, /return false;/);
   assert.match(
@@ -314,13 +308,13 @@ test("mode slash prefixes send the trailing prompt and retain failed drafts", ()
   );
   assert.match(
     sendPrompt,
-    /const accepted = await get\(\)\.enqueuePrompt\(content, draft, sessionId\);\s*if \(accepted\) onAccepted\?\.\(sessionId\);\s*return accepted/,
+    /const accepted = await get\(\)\.enqueuePrompt\(content, draft, sessionId, immediateSend === true\);\s*if \(accepted\) onAccepted\?\.\(sessionId\);\s*return accepted/,
   );
 });
 
 test("the latest-submit restore guard wraps the asynchronous send (#1809)", () => {
   const submit = submitHook.match(
-    /const submit = async \(steering = false\) => \{[\s\S]*?\n  \};/,
+    /const submit = async \(steering = false, promoteDraft = false\) => \{[\s\S]*?\n  \};/,
   )?.[0] ?? "";
   assert.ok(submit.length > 0, "composer submit implementation not found");
   const clearAt = submit.indexOf("draft.clearDraftForKey(submittedDraftKey, submittedDraftRevision, submittedDraft);");
@@ -385,7 +379,7 @@ test("draft attachment routing keeps image chips structured and file chips textu
 
 test("the user row is inserted before the host round trip and echoed under the same id (D288)", () => {
   const sendPrompt = queueSlice.slice(
-    queueSlice.indexOf("sendPrompt: async (content, draft, requestedSessionId, onAccepted)"),
+    queueSlice.indexOf("sendPrompt: async (content, draft, requestedSessionId, onAccepted, immediateSend)"),
   );
   assert.ok(sendPrompt.length > 0, "sendPrompt not found");
   const insertAt = sendPrompt.indexOf("insertOptimisticUserMessage(startedIn, optimisticMessage)");

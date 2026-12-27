@@ -25,6 +25,7 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { parseContextCardItems } from "@pi-desktop/plugin-sdk";
+import { clearLoadedExpertModules, handleExpertParentCall } from "./experts/plugin-expert-host.mjs";
 
 const parentPort = process.parentPort;
 
@@ -124,7 +125,37 @@ let pluginModule = null;
 const pending = new Map();
 const invocations = new Map();
 const invocationContext = new AsyncLocalStorage();
+const userGestureContext = new AsyncLocalStorage();
 let nextCallId = 1;
+
+function runWithUserGesture(token, callback) {
+  if (!token) return callback();
+  const gesture = { token };
+  try {
+    return userGestureContext.run(gesture, callback);
+  } finally {
+    // Async descendants can inherit the context, not the gesture. Revoke it
+    // when the handler returns, without waiting for its returned promise.
+    gesture.token = undefined;
+  }
+}
+
+const runListeners = new Map();
+async function runAgent(input) {
+  if (input?.onEvent === undefined) return call("agent.run", [input ?? {}]);
+  const { onEvent, ...request } = input;
+  if (typeof onEvent !== "function") throw new TypeError("onEvent must be a function");
+  const key = String(nextCallId++);
+  runListeners.set(key, onEvent);
+  try {
+    const result = await call("agent.run", [request, key]);
+    if (!request.background || result.state === "finished") runListeners.delete(key);
+    return result;
+  } catch (error) {
+    runListeners.delete(key);
+    throw error;
+  }
+}
 
 /** Proxy a host API call to the broker and await its verdict. */
 function call(api, args = []) {
@@ -132,12 +163,20 @@ function call(api, args = []) {
   if (invocation && (invocation.controller.signal.aborted || invocations.get(invocation.id) !== invocation)) {
     return Promise.reject(invocation.controller.signal.reason ?? toolAbortedError("Plugin tool invocation finished"));
   }
+  const gestureToken = !invocation && api === "desktop.invoke" ? userGestureContext.getStore()?.token : undefined;
   const id = `c${nextCallId++}`;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject, invocationId: invocation?.id });
     try {
       send(
-        { t: "call", id, api, args, ...(invocation ? { invocationId: invocation.id } : {}) },
+        {
+          t: "call",
+          id,
+          api,
+          args,
+          ...(invocation ? { invocationId: invocation.id } : {}),
+          ...(typeof gestureToken === "string" && gestureToken ? { userGestureToken: gestureToken } : {}),
+        },
         // An async delivery failure means the channel to the broker is gone:
         // fail the pending call and take the same terminal break as every
         // other transport error. A null argument is a successful flush, not
@@ -424,6 +463,7 @@ function buildApi() {
         tools.delete(name);
         await call("agent.unregisterTool", [name]);
       },
+      run: runAgent,
       complete: (input) => call("agent.complete", [input ?? {}]),
     },
     models: {
@@ -652,8 +692,10 @@ let pendingCardHooks = 0;
 let unsettledCardHooks = 0;
 const MAX_PENDING_CARD_HOOKS = 16;
 const MAX_UNSETTLED_CARD_HOOKS = 64;
+const MAX_CONCURRENT_EXPERT_CALLS = 16;
+let pendingExpertCalls = 0;
 
-async function handleParentCall(method, payload, invocationId, callId) {
+async function handleParentCall(method, payload, invocationId, callId, gestureToken) {
   switch (method) {
     case "contextCards.items":
     case "contextCards.action": {
@@ -729,7 +771,7 @@ async function handleParentCall(method, payload, invocationId, callId) {
         error.code = "UNSUPPORTED";
         throw error;
       }
-      return invoke(String(payload?.channel ?? ""), payload?.payload ?? {});
+      return runWithUserGesture(gestureToken, () => invoke(String(payload?.channel ?? ""), payload?.payload ?? {}));
     }
     case "provider.oauth": {
       const handle = pluginModule?.onProviderOAuth;
@@ -785,6 +827,7 @@ async function handleParentCall(method, payload, invocationId, callId) {
       try {
         const result = await invocationContext.run(invocation, () => execute(payload?.args, {
           sessionId: payload?.sessionId,
+          ...(payload?.runId ? { runId: payload.runId, agentId: payload.agentId, projectId: payload.projectId } : {}),
           turnId: payload?.turnId,
           mode: payload?.mode,
           modelKey: payload?.modelKey,
@@ -827,7 +870,7 @@ async function handleParentCall(method, payload, invocationId, callId) {
         error.code = "PLUGIN_CALL_NO_HANDLER";
         throw error;
       }
-      const answer = await handler(String(payload?.method ?? ""), payload?.args ?? {});
+      const answer = await runWithUserGesture(gestureToken, () => handler(String(payload?.method ?? ""), payload?.args ?? {}));
       // The relay answers JSON only. A cycle, a BigInt or a bare function is
       // the plugin's bug and is reported as one, instead of surfacing as a
       // structured-clone failure without a code.
@@ -887,24 +930,40 @@ async function handleParentCall(method, payload, invocationId, callId) {
         release();
       }
     }
+    case "expert.activate":
+    case "expert.deactivate":
+    case "expert.executeTool":
+    case "expert.beforeTurnFinish": {
+      if (pendingExpertCalls >= MAX_CONCURRENT_EXPERT_CALLS) {
+        const error = new Error(`Too many concurrent expert calls (limit ${MAX_CONCURRENT_EXPERT_CALLS})`);
+        error.code = "LIMIT_EXCEEDED";
+        throw error;
+      }
+      pendingExpertCalls += 1;
+      const controller = new AbortController();
+      parentCallControllers.set(callId, controller);
+      const release = () => parentCallControllers.delete(callId);
+      controller.signal.addEventListener("abort", release, { once: true });
+      try {
+        return await handleExpertParentCall({ method, payload, pluginPath, pluginModule, callBroker: call, signal: controller.signal });
+      } finally {
+        pendingExpertCalls = Math.max(0, pendingExpertCalls - 1);
+        release();
+      }
+    }
     case "lifecycle.unload": {
+      clearLoadedExpertModules();
       for (const id of invocations.keys()) cancelInvocation(id, "Plugin unloaded");
       for (const [id, controller] of parentCallControllers) {
         controller.abort(toolAbortedError("Plugin unloaded"));
         parentCallControllers.delete(id);
       }
-      // Best effort: a throwing onUnload must not block teardown.
       try {
         if (pluginModule?.onUnload) await pluginModule.onUnload();
       } catch (error) {
         log("warn", `onUnload failed: ${error?.message ?? error}`);
       }
-      commands.clear();
-      tools.clear();
-      speechHandles.clear();
-      services.clear();
-      busHandlers.clear();
-      eventListeners.clear();
+      commands.clear(); tools.clear(); speechHandles.clear(); services.clear(); busHandlers.clear(); eventListeners.clear();
       return { ok: true };
     }
     default: {
@@ -920,11 +979,7 @@ function onHostMessage(handler) {
   else process.on("message", handler);
 }
 
-// Parent liveness. node:child_process emits `disconnect` when the parent side
-// goes away, but Electron's pinned parent-port (utilityProcess) only closes its
-// connector without any JavaScript-visible event: there we keep a ping/pong
-// round-trip going and exit when the parent stops answering. Either way the
-// host must not outlive the parent that owns it.
+// Parent liveness keepalive (utilityProcess parent-port or child_process disconnect).
 if (parentPort) {
   const heartbeat = setInterval(() => {
     missedPings += 1;
@@ -975,6 +1030,12 @@ onHostMessage((message) => {
     lastPongAt = Date.now();
     return;
   }
+  if (message.t === "run-event") {
+    const listener = runListeners.get(message.key);
+    if (message.event?.state === "finished") runListeners.delete(message.key);
+    if (listener) void Promise.resolve().then(() => listener(message.event)).catch(() => log("warn", "Agent run listener failed"));
+    return;
+  }
   if (message.t === "res") {
     settle(message);
     return;
@@ -1012,7 +1073,13 @@ onHostMessage((message) => {
     return;
   }
   if (message.t === "call") {
-    void invocationContext.run(undefined, () => handleParentCall(message.method, message.payload, message.invocationId, message.id))
+    const gestureToken =
+      typeof message.userGestureToken === "string" && message.userGestureToken
+        ? message.userGestureToken
+        : undefined;
+    void invocationContext.run(undefined, () =>
+      handleParentCall(message.method, message.payload, message.invocationId, message.id, gestureToken),
+    )
       .then((value) => {
         trySend({ t: "res", id: message.id, ok: true, value: value ?? null });
       })
@@ -1030,16 +1097,9 @@ onHostMessage((message) => {
   }
 });
 
-// A misbehaving plugin must not take down its own host process silently, and it
-// can never take down the app: the broker owns teardown decisions. Diagnostics
-// go through the guarded channel, so a broken transport can never re-enter
-// these handlers recursively.
+// Keep diagnostics bounded without crashing the parent process.
 process.on("uncaughtException", (error) => {
-  try {
-    log("error", `uncaught exception: ${error?.stack || error}`);
-  } catch {
-    // Reporting failed; survive to keep the transport diagnostics bounded.
-  }
+  try { log("error", `uncaught exception: ${error?.stack || error}`); } catch {}
 });
 process.on("unhandledRejection", (reason) => {
   try {

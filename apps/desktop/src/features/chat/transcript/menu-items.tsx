@@ -24,6 +24,7 @@ import {
   IconTrash,
 } from "../../../components/icons";
 import type { ContextMenuItem } from "../../../components/ContextMenu";
+import { conversationMessageText, type TranscriptTextMessage } from "../../../lib/chat-transcript-text";
 
 /** Actions the builders call; the components own their real implementations. */
 export type MenuItemActions = {
@@ -54,7 +55,7 @@ export function userMessageMenuItems({
   editable: boolean;
   running: boolean;
   actions: MenuItemActions;
-  onEdit: () => void;
+  onEdit?: () => void;
   onDelete: () => void;
 }): ContextMenuItem[] {
   const items: ContextMenuItem[] = [];
@@ -72,7 +73,7 @@ export function userMessageMenuItems({
       onSelect: () => actions.selectText(selectTarget),
     });
   }
-  if (editable) {
+  if (editable && onEdit) {
     items.push({
       id: "edit",
       label: t("chat.editMessage"),
@@ -118,7 +119,7 @@ export function assistantTurnMenuItems({
   /** Idle, error-free, and backed by an answer message. */
   complete: boolean;
   actions: MenuItemActions;
-  onRegenerate: () => void;
+  onRegenerate?: () => void;
   onBranch: () => void;
 }): ContextMenuItem[] {
   const items: ContextMenuItem[] = [];
@@ -137,7 +138,7 @@ export function assistantTurnMenuItems({
     });
   }
   if (complete) {
-    items.push({
+    if (onRegenerate) items.push({
       id: "regenerate",
       label: t("chat.retry"),
       icon: regenerateIcon(),
@@ -164,17 +165,13 @@ export function hasConversationToCopy({
   sessionId: string | undefined;
   hasMoreBefore: boolean;
   hasMoreAfter: boolean;
-  messages: readonly { role: string; content: string }[];
+  messages: readonly TranscriptTextMessage[];
 }): boolean {
   return (
     Boolean(sessionId) &&
     (hasMoreBefore ||
       hasMoreAfter ||
-      messages.some(
-        (message) =>
-          (message.role === "user" || message.role === "assistant") &&
-          message.content.trim().length > 0,
-      ))
+      messages.some((message) => conversationMessageText(message).length > 0))
   );
 }
 

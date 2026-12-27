@@ -96,6 +96,23 @@ describe("RACP-WS handshake and authentication", () => {
     await expect(h.connect(OWNER_TOKEN)).rejects.toMatchObject({ code: "REMOTE_CONNECTION_FAILED" });
   });
 
+  it("keeps the first device connected while a second device pairs independently", async () => {
+    const h = await harness();
+    const pair = async (deviceLabel: string) => {
+      const issued = await h.authenticator.issuePairingToken(60_000);
+      const connection = await h.connect(issued.token);
+      const device = await connection.client.request<{ deviceToken: string }>("connection/pair", { deviceLabel });
+      await expect(h.connect(issued.token)).rejects.toMatchObject({ code: "REMOTE_AUTH_FAILED" });
+      return h.connect(device.deviceToken);
+    };
+    const first = await pair("laptop");
+    const second = await pair("desktop");
+    expect(first.client.initialized?.principal.subject).not.toBe(second.client.initialized?.principal.subject);
+    for (const { client } of [first, second, first]) {
+      await expect(client.request("session/list")).resolves.toMatchObject({ sessions: expect.any(Array) });
+    }
+  });
+
   it("exchanges a single-use pairing token for an owner device credential", async () => {
     const h = await harness();
     const issued = await h.authenticator.issuePairingToken(60_000);
@@ -423,6 +440,12 @@ describe("RACP-WS remote-host profile", () => {
     const { client, link } = await h.connect(OWNER_TOKEN);
     await expect(client.request("turn/start", { sessionId: "s1" })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     await expect(client.request("session/attach", { sessionId: 42 })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(
+      client.request("session/create", { title: "Bad", expert: { pluginId: "p", expertId: "e", boundVersion: "1.0.0" } }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    await expect(
+      client.request("session/configure", { sessionId: "s1", mode: "ptc", expert: { pluginId: "p" } }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     link().clientSide().send("x".repeat(600));
     await flush();
     const last = JSON.parse(link().toClient.at(-1)!) as { error?: { data?: { code?: string } } };

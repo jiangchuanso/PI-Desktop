@@ -16,6 +16,8 @@ mod model_configuration;
 mod model_system;
 pub(crate) mod rounds;
 pub use model_configuration::configure_model;
+mod truncate;
+pub use truncate::truncate_from;
 mod usage;
 pub use usage::{record_usage, session_usage_cost};
 
@@ -128,16 +130,11 @@ fn validate_thinking_level(level: &str) -> Result<()> {
 
 /// Wire format is unchanged from v1: RFC3339 timestamps, `projectPath`
 /// resolved from the projects table, flat tool fields on messages. Storage is
-/// schema v7 (D119): transcript content lives in per-session JSONL files and
-/// SQLite keeps session metadata plus per-message index rows (`seq`, `text`
-/// for FTS, promoted filter columns).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
     pub id: String,
     pub title: String,
-    /// Number of messages in the current canonical transcript. This is the
-    /// current value of the session's last_seq allocator after rewrites.
     #[serde(default)]
     pub message_count: i64,
     pub project_path: Option<String>,
@@ -148,23 +145,22 @@ pub struct SessionSummary {
     pub thinking_level: String,
     #[serde(default = "default_permission_mode")]
     pub permission_mode: String,
-    /// The `/fast` switch for this session's main turns (ADR 0334). Requests
-    /// use the priority tier only when the model binding also allows it.
     #[serde(default)]
     pub fast_mode: bool,
     pub updated_at: String,
     pub created_at: String,
-    /// True when this session is the transcript owned by a scheduled-task run.
-    /// Automation transcripts are entered from the Scheduled page, so the
-    /// sidebar and session search hide them (issue #1291). The value is derived
-    /// from `task_runs.session_id` on read; no session column stores it, and
-    /// deleting the task frees its sessions back into the ordinary lists.
     #[serde(default)]
     pub scheduled_run: bool,
-    /// The session's isolated worktree (ADR 0329); absent for every other
-    /// session. Filled in by the list and single-summary reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::session_worktrees::lifecycle::WorktreeSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expert: Option<crate::session_experts::SessionExpertBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::session_experts::SessionTaskSlot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -821,46 +817,8 @@ fn truncate_display_text(text: String, limit: usize) -> (String, bool) {
     )
 }
 
-fn preview_value(value: Value, limit: usize) -> Value {
-    fn walk(value: Value, budget: &mut usize) -> Value {
-        if *budget == 0 {
-            return Value::String("[truncated for display]".into());
-        }
-        match value {
-            Value::String(text) => {
-                let (clipped, _) = truncate_display_text(text, *budget);
-                *budget = (*budget).saturating_sub(clipped.chars().count());
-                Value::String(clipped)
-            }
-            Value::Array(items) => {
-                let mut output = Vec::with_capacity(items.len().min(32));
-                for item in items {
-                    if *budget == 0 || output.len() >= 256 {
-                        output.push(Value::String("[truncated for display]".into()));
-                        break;
-                    }
-                    output.push(walk(item, budget));
-                }
-                Value::Array(output)
-            }
-            Value::Object(object) => {
-                let mut output = serde_json::Map::new();
-                for (key, item) in object {
-                    if *budget == 0 || output.len() >= 256 {
-                        output.insert("_truncated".into(), Value::Bool(true));
-                        break;
-                    }
-                    output.insert(key, walk(item, budget));
-                }
-                Value::Object(output)
-            }
-            other => other,
-        }
-    }
-
-    let mut budget = limit.max(1);
-    walk(value, &mut budget)
-}
+mod display_preview;
+use display_preview::{preview_result, preview_value};
 
 fn cap_record_block_value(value: &mut Value, budget: &mut usize) {
     let original = std::mem::take(value);
@@ -899,7 +857,12 @@ fn cap_record_blocks_for_display(record: &mut MessageRecord, limit: usize) {
             Some("tool_call") => {
                 for key in ["args", "result"] {
                     if let Some(value) = object.get_mut(key) {
-                        *value = preview_value(std::mem::take(value), limit);
+                        let preview = if key == "result" {
+                            preview_result
+                        } else {
+                            preview_value
+                        };
+                        *value = preview(std::mem::take(value), limit);
                     }
                 }
                 if let Some(text) = object.get_mut("text") {
@@ -927,7 +890,7 @@ fn record_to_ui_for_display(mut record: MessageRecord, limit: usize) -> UiMessag
         message.tool_args = Some(preview_value(args, limit));
     }
     if let Some(result) = message.tool_result.take() {
-        message.tool_result = Some(preview_value(result, limit));
+        message.tool_result = Some(preview_result(result, limit));
     }
     if let Some(error) = message.error.take() {
         message.error = Some(preview_value(error, limit));
@@ -1323,14 +1286,20 @@ fn session_created_at(db: &Database, session_id: &str) -> Result<String> {
 const SUMMARY_SELECT: &str =
     "SELECT s.id, s.title, s.last_seq, p.path, s.model_id, s.provider_id, s.mode,
             s.thinking_level, s.permission_mode, s.updated_at, s.created_at,
-            EXISTS (SELECT 1 FROM task_runs r WHERE r.session_id = s.id) AS scheduled_run,
-            s.fast_mode
+            EXISTS (SELECT 1 FROM task_runs r WHERE r.session_id = s.id AND COALESCE(r.owns_session, 1) = 1) AND NOT EXISTS (SELECT 1 FROM task_runs r WHERE r.session_id = s.id AND COALESCE(r.owns_session, 1) = 0) AS scheduled_run,
+            s.fast_mode, s.epoch, s.base_mode, s.expert_plugin_id, s.expert_id,
+            s.expert_bound_version, s.task_kind, s.task_phase, s.plan_file_path,
+            pa.request_id AS pending_plan_id
      FROM sessions s LEFT JOIN projects p ON p.id = s.project_id
+     LEFT JOIN plan_approvals pa ON pa.session_id = s.id AND pa.status = 'pending'
      WHERE s.deleted_at IS NULL";
 
 pub(crate) fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
+    let id: String = row.get(0)?;
+    let (epoch, base_mode, expert, task) =
+        crate::session_experts::hydrate_orthogonal_meta(row, &id)?;
     Ok(SessionSummary {
-        id: row.get(0)?,
+        id,
         title: row.get(1)?,
         message_count: row.get(2)?,
         project_path: row.get(3)?,
@@ -1341,22 +1310,22 @@ pub(crate) fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Sess
         permission_mode: row.get(8)?,
         updated_at: ms_to_ts(row.get(9)?),
         created_at: ms_to_ts(row.get(10)?),
-        // Read by name: search and listing build their own column lists, so the
-        // alias keeps this mapper independent of any one query's column order.
         scheduled_run: row.get("scheduled_run")?,
         fast_mode: row.get("fast_mode")?,
         worktree: None,
+        epoch,
+        base_mode,
+        expert,
+        task,
     })
 }
 
-/// Attach isolated-worktree badges. Sessions without a worktree are untouched.
 fn attach_worktrees(db: &Database, summaries: &mut [SessionSummary]) -> Result<()> {
     let mut worktrees = crate::session_worktrees::lifecycle::summaries(db)?;
-    if worktrees.is_empty() {
-        return Ok(());
-    }
-    for summary in summaries {
-        summary.worktree = worktrees.remove(&summary.id);
+    if !worktrees.is_empty() {
+        for summary in summaries {
+            summary.worktree = worktrees.remove(&summary.id);
+        }
     }
     Ok(())
 }
@@ -1492,12 +1461,14 @@ pub fn create_session_with_mode_snapshot(
         Some(id) => db.project_path(id)?,
         None => None,
     };
+    let base_mode = crate::session_experts::normalize_base_mode(Some(&mode)).to_string();
     db.conn()
         .prepare_cached(
             "INSERT INTO sessions (
                 id, title, project_id, provider_id, model_id, mode, thinking_level,
-                permission_mode, title_source, fast_mode, created_at, updated_at, mode_snapshot_hash
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
+                permission_mode, title_source, fast_mode, created_at, updated_at,
+                mode_snapshot_hash, epoch, base_mode, task_kind
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, 2, ?13, 'none')",
         )?
         .execute(params![
             id,
@@ -1511,7 +1482,8 @@ pub fn create_session_with_mode_snapshot(
             title_source,
             fast_mode,
             now,
-            prepared.as_ref().and_then(|value| value.snapshot_hash())
+            prepared.as_ref().and_then(|value| value.snapshot_hash()),
+            base_mode,
         ])?;
     if let Some(transaction) = transaction {
         transaction.commit()?;
@@ -1529,10 +1501,12 @@ pub fn create_session_with_mode_snapshot(
         fast_mode,
         updated_at: ms_to_ts(now),
         created_at: ms_to_ts(now),
-        // The run row that owns this transcript is written after creation.
         scheduled_run: false,
-        // A new or forked session starts without a worktree (ADR 0329).
         worktree: None,
+        epoch: Some(2),
+        base_mode: Some(base_mode),
+        expert: None,
+        task: Some(crate::session_experts::SessionTaskSlot::None),
     })
 }
 
@@ -1910,10 +1884,12 @@ pub fn fork_session_through(
                 "INSERT INTO sessions (
                     id, title, project_id, provider_id, model_id, mode, thinking_level,
                     permission_mode, fast_mode, mode_snapshot_hash, source, pinned, last_seq,
-                    created_at, updated_at
+                    created_at, updated_at, epoch, base_mode,
+                    expert_plugin_id, expert_id, expert_bound_version, task_kind
                  )
-                 SELECT ?1, ?2, project_id, provider_id, model_id, mode, thinking_level,
-                        permission_mode, fast_mode, mode_snapshot_hash, NULL, 0, ?3, ?4, ?4
+                 SELECT ?1, ?2, project_id, provider_id, model_id, base_mode, thinking_level,
+                        permission_mode, fast_mode, mode_snapshot_hash, NULL, 0, ?3, ?4, ?4,
+                        2, base_mode, expert_plugin_id, expert_id, expert_bound_version, 'none'
                  FROM sessions WHERE id = ?5",
             )?
             .execute(params![id, title, records.len() as i64, now, source_id])?;
@@ -1930,9 +1906,15 @@ pub fn fork_session_through(
         transcripts::remove_session_files(db.data_dir(), &id);
         return Err(error);
     }
+    if let Err(error) = crate::session_experts::fork_session_state(db, source_id, &id) {
+        let _ = delete_session(db, &id);
+        return Err(error);
+    }
     files.commit();
     visualization_files.commit();
-
+    let base_mode = source.summary.base_mode.clone().unwrap_or_else(|| {
+        crate::session_experts::normalize_base_mode(Some(&source.summary.mode)).to_string()
+    });
     let summary = SessionSummary {
         id,
         title,
@@ -1940,16 +1922,18 @@ pub fn fork_session_through(
         project_path: source.summary.project_path,
         model_id: source.summary.model_id,
         provider_id: source.summary.provider_id,
-        mode: source.summary.mode,
+        mode: base_mode.clone(),
         thinking_level: source.summary.thinking_level,
         permission_mode: source.summary.permission_mode,
         fast_mode: source.summary.fast_mode,
         updated_at: created_at.clone(),
         created_at,
-        // A fork is the user's own conversation, not the automation's transcript.
         scheduled_run: false,
-        // A new or forked session starts without a worktree (ADR 0329).
         worktree: None,
+        epoch: Some(2),
+        base_mode: Some(base_mode),
+        expert: source.summary.expert,
+        task: Some(crate::session_experts::SessionTaskSlot::None),
     };
     let messages = records.into_iter().map(record_to_ui).collect();
     Ok(ForkSessionResult::Created(Box::new(SessionDetail {
@@ -2087,8 +2071,7 @@ pub fn configure_session_with_mode_snapshot(
     if changed == 0 {
         return Ok(None);
     }
-    // Only the summary goes back; reading it through `get_session` parsed the
-    // whole transcript on every model, mode or permission switch.
+    crate::session_experts::sync_base_mode(db, id, &mode)?;
     session_summary(db, id)
 }
 
@@ -2098,9 +2081,8 @@ pub fn delete_session(db: &Database, id: &str) -> Result<bool> {
         .prepare_cached("DELETE FROM sessions WHERE id = ?1")?
         .execute(params![id])?;
     if n > 0 {
-        // Here rather than in the RPC handler so every deletion path (UI,
-        // failed scheduled-run cleanup) also drops the transcript files.
         transcripts::remove_session_files(db.data_dir(), id);
+        crate::session_experts::remove_session_state(db.data_dir(), id);
     }
     Ok(n > 0)
 }
@@ -3300,18 +3282,7 @@ pub fn append_compaction(
 }
 
 fn compaction_valid_for_records(compaction: &CompactionRecord, records: &[MessageRecord]) -> bool {
-    let Some(through_index) = records
-        .iter()
-        .position(|record| record.id == compaction.through_message_id)
-    else {
-        return false;
-    };
-    compaction.first_kept_message_id.as_ref().is_none_or(|id| {
-        records
-            .iter()
-            .position(|record| &record.id == id)
-            .is_some_and(|index| index <= through_index)
-    })
+    compaction.anchored_in(|id| records.iter().position(|record| record.id == id))
 }
 
 /// Rewrite a session's whole transcript from `messages` and reseat the index
@@ -3365,94 +3336,6 @@ fn rewrite_transcript(db: &Database, session_id: &str, messages: &[UiMessage]) -
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TruncateFromResult {
-    pub ok: bool,
-    pub kept_count: i64,
-    pub discarded_count: i64,
-    pub aborted_turn_id: Option<String>,
-}
-
-/// Cut the live transcript at a named message (or a count) under the RPC lock.
-///
-/// Regenerating from Electron used to ship the kept prefix back through
-/// `session.replaceMessages`. That JSON-RPC line is one NDJSON record, so an
-/// 80 MB transcript both exceeds the 64 MiB stdin cap and races the 130 s
-/// client deadline. This call reads, rewrites the prefix inside host-core, and
-/// drops the discarded tail without archiving old answer versions. No
-/// transcript snapshot crosses the process boundary.
-pub fn truncate_from(
-    db: &Database,
-    session_id: &str,
-    from_message_id: Option<&str>,
-    truncate_before: Option<i64>,
-) -> Result<TruncateFromResult> {
-    let Some(detail) = get_session(db, session_id)? else {
-        return Err(anyhow!("NOT_FOUND: session not found"));
-    };
-    let messages = detail.messages;
-    let cut = match from_message_id.map(str::trim).filter(|id| !id.is_empty()) {
-        Some(message_id) => messages
-            .iter()
-            .position(|message| message.id == message_id)
-            .ok_or_else(|| anyhow!("NOT_FOUND: truncateFromMessageId is not in this session"))?,
-        None => match truncate_before {
-            Some(count) if count >= 0 => (count as usize).min(messages.len()),
-            Some(_) => {
-                return Err(anyhow!(
-                    "INVALID_PARAMS: truncateBefore must be non-negative"
-                ));
-            }
-            None => {
-                return Err(anyhow!(
-                    "INVALID_PARAMS: fromMessageId or truncateBefore required"
-                ));
-            }
-        },
-    };
-    let discarded = &messages[cut..];
-    if discarded
-        .first()
-        .is_some_and(|message| message.session_message.is_some())
-    {
-        return Err(anyhow!(
-            "PERMISSION_DENIED: session messages cannot be edited or regenerated"
-        ));
-    }
-    let kept = &messages[..cut];
-
-    let aborted_turn_id = abort_running_turn(db, session_id)?;
-    rewrite_transcript(db, session_id, kept)?;
-    let _ = transcripts::remove_inflight(db.data_dir(), session_id);
-    Ok(TruncateFromResult {
-        ok: true,
-        kept_count: kept.len() as i64,
-        discarded_count: discarded.len() as i64,
-        aborted_turn_id,
-    })
-}
-
-fn abort_running_turn(db: &Database, session_id: &str) -> Result<Option<String>> {
-    let turn_id: Option<String> = db
-        .conn()
-        .prepare_cached("SELECT id FROM turns WHERE session_id = ?1 AND status = 'running'")?
-        .query_row(params![session_id], |row| row.get(0))
-        .optional()?;
-    let Some(turn_id) = turn_id else {
-        return Ok(None);
-    };
-    end_turn_settling(
-        db,
-        &turn_id,
-        "aborted",
-        Some("TURN_ABORTED"),
-        None,
-        false,
-        false,
-    )?;
-    Ok(Some(turn_id))
-}
 /// Persist the rollback state on the tool message that owns a review snapshot.
 /// The tool result remains the message-local source of truth after restart.
 pub fn update_tool_review_state(
@@ -5397,10 +5280,13 @@ mod tests {
             mode: "agent".into(),
             thinking_level: "off".into(),
             permission_mode: "inherit".into(),
-            // Ownership is derived from `task_runs`, so an import is never one.
             scheduled_run: false,
             fast_mode: false,
             worktree: None,
+            epoch: None,
+            base_mode: None,
+            expert: None,
+            task: None,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-02T00:00:00Z".into(),
         };
@@ -5451,10 +5337,13 @@ mod tests {
             mode: "agent".into(),
             thinking_level: "off".into(),
             permission_mode: "inherit".into(),
-            // Ownership is derived from `task_runs`, so an import is never one.
             scheduled_run: false,
             fast_mode: false,
             worktree: None,
+            epoch: None,
+            base_mode: None,
+            expert: None,
+            task: None,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };
@@ -6715,10 +6604,13 @@ mod tests {
             mode: "agent".into(),
             thinking_level: "medium".into(),
             permission_mode: "inherit".into(),
-            // Ownership is derived from `task_runs`, so an import is never one.
             scheduled_run: false,
             fast_mode: false,
             worktree: None,
+            epoch: None,
+            base_mode: None,
+            expert: None,
+            task: None,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };
@@ -7154,7 +7046,11 @@ mod tests {
         assert_eq!(fork.summary.project_path, source.project_path);
         assert_eq!(fork.summary.provider_id.as_deref(), Some("provider-1"));
         assert_eq!(fork.summary.model_id.as_deref(), Some("model-1"));
-        assert_eq!(fork.summary.mode, "plan");
+        assert_eq!(fork.summary.mode, "agent");
+        assert_eq!(
+            fork.summary.task,
+            Some(crate::session_experts::SessionTaskSlot::None)
+        );
         assert_eq!(fork.summary.thinking_level, "high");
         assert_eq!(fork.summary.permission_mode, "auto");
         assert_eq!(fork.messages.len(), 2);

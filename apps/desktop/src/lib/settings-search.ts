@@ -22,7 +22,6 @@ export type SettingsTabId =
   | "skills"
   | "mcp"
   | "subagents"
-  | "modes"
   | "projects"
   | "system"
   | "sync"
@@ -49,6 +48,7 @@ export const DEFAULT_SETTINGS_TAB: SettingsTabId = "appearance";
 const RETIRED_SETTINGS_TABS: Record<string, SettingsTabId> = {
   general: "appearance",
   ai: "behavior",
+  modes: "behavior",
 };
 
 export type SettingsNavEntry = {
@@ -163,6 +163,7 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
     keywordKeys: [
       "settings.keyboard",
       "settings.shortcutAction.openSearch",
+      "settings.shortcutAction.findInChat",
       "settings.shortcutAction.openCommandPalette",
       "settings.shortcutAction.toggleSidebar",
       "settings.shortcutAction.openWorkPanel",
@@ -212,6 +213,7 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "settings.commandShell",
       "settings.infiniteProviderRetry",
       "settings.infiniteProviderRetryDesc",
+      "settings.providerRetryRules",
       "computerUse.title",
     ],
   },
@@ -315,23 +317,6 @@ export const SETTINGS_NAV: SettingsNavEntry[] = [
       "extensions.subagents.presetFixerName",
       "extensions.subagents.presetUiDesignerName",
       "extensions.subagents.tools",
-    ],
-  },
-  {
-    id: "modes",
-    labelKey: "settings.nav.modes",
-    titleKey: "modes.settings.title",
-    subtitleKey: "modes.settings.subtitle",
-    group: "agent",
-    keywordKeys: [
-      "modes.settings.listTitle",
-      "modes.settings.directory",
-      "modes.settings.newMode",
-      "modes.settings.duplicate",
-      "modes.settings.source",
-      "modes.settings.builtin",
-      "modes.settings.user",
-      "modes.settings.staged",
     ],
   },
   {
@@ -490,6 +475,16 @@ export type SettingsSearchOptions = {
   includeDevelopmentOnly?: boolean;
 };
 
+// A collapsed editor's fields should lead to its visible disclosure row.
+const rowSearchAliases: Record<string, string[]> = {
+  "settings.providerRetryRules": [
+    "settings.providerRetryRulesDesc",
+    "settings.retryStatusCode",
+    "settings.retryKeyword",
+    "settings.retryRuleAdd",
+  ],
+};
+
 export function searchSettings(
   query: string,
   t: (key: string) => string,
@@ -507,7 +502,7 @@ export function searchSettings(
       hits.push({ tab: entry.id, tabLabelKey: entry.labelKey, rowKey: null });
     }
     for (const key of entry.keywordKeys) {
-      if (t(key).toLowerCase().includes(q)) {
+      if (t(key).toLowerCase().includes(q) || rowSearchAliases[key]?.some((alias) => t(alias).toLowerCase().includes(q))) {
         hits.push({ tab: entry.id, tabLabelKey: entry.labelKey, rowKey: key });
       }
     }

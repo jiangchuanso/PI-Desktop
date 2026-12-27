@@ -12,24 +12,14 @@ export * from "./context-cards.js";
 import { validateAgentContributions, type ContextStrategyContribution } from "./context-strategies.js";
 export type * from "./context-strategies.js";
 export { MAX_AGENT_EXTENSIONS_PER_PLUGIN } from "./context-strategies.js";
+import { validateExpertContributions, type PluginExpertContrib } from "./experts.js";
+export * from "./experts.js";
 export * from "./localized-string.js";
-import {
-  parseFsPolicy,
-  resolveFsAccess,
-  PLUGIN_FS_MODES,
-  type PluginFsPolicy,
-} from "./fs-policy.js";
+import { parseFsPolicy, resolveFsAccess, PLUGIN_FS_MODES, type PluginFsPolicy } from "./fs-policy.js";
 import { validateMcpServer } from "./mcp-config.js";
 import { parseNetDomains, type PluginNetDomain } from "./net-policy.js";
-import {
-  isThemeAssetPath,
-  normalizeThemeAssetPath,
-  THEME_ASSET_EXTENSIONS,
-} from "./theme-css.js";
-import {
-  validatePluginThemeVariableDeclaration,
-  type PluginThemeVariableContrib,
-} from "./theme-variables.js";
+import { isThemeAssetPath, normalizeThemeAssetPath, THEME_ASSET_EXTENSIONS } from "./theme-css.js";
+import { validatePluginThemeVariableDeclaration, type PluginThemeVariableContrib } from "./theme-variables.js";
 
 /** Host-mediated HTTP request; redirect defaults to the legacy follow policy. */
 export type PluginNetFetchInput = {
@@ -186,6 +176,8 @@ export type PluginManifest = {
      */
     agentExtensions?: string[];
     contextStrategies?: ContextStrategyContribution[];
+    /** Multi-version Session Experts contributed by this plugin. */
+    experts?: PluginExpertContrib[];
     /**
      * Providers this plugin adds to Settings' provider list. Requires the
      * `provider.register` permission; each row is read-only for the user and
@@ -942,6 +934,9 @@ export type PluginTool = {
 
 export type PluginToolExecContext = {
   sessionId?: string;
+  agentId?: string;
+  runId?: string;
+  projectId?: string;
   turnId?: string;
   mode?: "agent" | "plan" | "goal";
   /** Executor model for this session, `providerId/modelId`. Configuration, not transcript. */
@@ -1020,6 +1015,92 @@ export type PluginCompleteResult = {
     outputTokens: number;
     totalTokens: number;
   };
+};
+
+/** Thinking levels accepted by headless plugin runs. Availability depends on the model. */
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+export type PluginRunEvent = {
+  runId: string;
+  type: "text" | "turn" | "tool" | "state" | "delegate";
+  text?: string;
+  name?: string;
+  turn?: number;
+  state?: string;
+  target?: string;
+};
+
+export type PluginRunInput = {
+  action?: "start";
+  agentId?: string;
+  /** Headless runs do not activate Plan, Goal, or arbitrary extensions. */
+  mode?: "agent";
+  /** May restrict the run; never grants write access. */
+  permissionMode?: "readOnly" | "acceptEdits";
+  modelKey: string;
+  thinkingLevel?: ThinkingLevel;
+  /** The entire initial message context, in order. No active chat is inherited. */
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  system?: string;
+  /** Optional workflow group for provider prompt caching, not a conversation ID. */
+  cacheKey?: string;
+  /** Explicit tool names. Defaults to no tools; tool authorization still applies. */
+  tools?: string[];
+  /** Maximum model turns, an integer from 1 through 32 (default: 8). */
+  maxTurns?: number;
+  maxTokens?: number;
+  /** Run-wide time budget in milliseconds, an integer from 1 through 300000 (default: 120000). */
+  timeoutMs?: number;
+  /** Opt in to saving a temporary chat. Requires the separate `session.import` grant. */
+  keepTemporaryChat?: boolean;
+  background?: boolean;
+  session?: {
+    id?: string;
+    projectId?: string;
+    persist?: boolean;
+    visible?: boolean;
+    title?: string;
+  };
+  scope?: { readOnly?: boolean; paths?: string[]; targets?: string[] };
+  context?: {
+    projectInstructions?: boolean;
+    skills?: string[];
+    memory?: boolean;
+    defaultPrompt?: boolean;
+  };
+  attachments?: { mimeType: string; data: string }[];
+  onEvent?: (event: PluginRunEvent) => void;
+};
+
+export type PluginRunResult = {
+  runId: string;
+  sessionId?: string;
+  /** A save error is separate from the outcome of the run. */
+  saveError?: string;
+  text: string;
+  stopReason: "completed" | "max_turns" | "max_tokens" | "timeout" | "denied" | "failed" | "cancelled";
+  turns: number;
+  toolCalls: number;
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    /** Some usage was not reported by the provider. An explicit zero is still a report. */
+    incomplete: boolean;
+  };
+};
+
+export type PluginRunControl =
+  | { action: "stop" | "pause" | "resume" | "status"; runId: string }
+  | { action: "send"; runId: string; messages: { role: "user"; content: string }[] };
+
+export type PluginRunStatus = {
+  runId: string;
+  agentId?: string;
+  sessionId?: string;
+  state: "queued" | "running" | "paused" | "stopping" | "finished";
+  result?: PluginRunResult;
 };
 
 export type PluginServiceContext = {
@@ -1271,6 +1352,8 @@ export type PluginAppCapabilities = {
   sessionUserMessagePersisted?: boolean;
   composerSuggestionCandidates?: boolean;
   composerSessionSuggestions?: boolean;
+  /** Host brings the main window forward for a click-originated `session/open`. */
+  sessionOpenActivatesWindow?: boolean;
 };
 
 
@@ -1477,6 +1560,12 @@ export type PluginHostApi = {
     setSessionContext?: (accessKey: string | null) => Promise<void>;
     unregisterTool: (name: string) => Promise<void>;
     complete: (input: PluginCompleteInput) => Promise<PluginCompleteResult>;
+    /** Start or control an isolated, bounded run owned by this plugin. Requires `agent.run`. */
+    run: {
+      (input: PluginRunInput & { background?: false }): Promise<PluginRunResult>;
+      (input: (PluginRunInput & { background: true }) | PluginRunControl): Promise<PluginRunStatus>;
+      (input: PluginRunInput | PluginRunControl): Promise<PluginRunResult | PluginRunStatus>;
+    };
   };
   models: {
     list: () => Promise<PluginModelInfo[]>;
@@ -1688,6 +1777,13 @@ export const PLUGIN_PERMISSIONS = [
   "agent.tool.register",
   "agent.prompt.inject",
   "agent.complete",
+  "agent.run",
+  "agent.run.mcp",
+  "agent.run.session",
+  "agent.run.project",
+  "agent.run.project.write",
+  "agent.run.tools",
+  "agent.run.delegate",
   "agent.modelContext",
   "composer.transform",
   // One dismissible line in the composer's placeholder layer. A grant here can
@@ -1695,6 +1791,7 @@ export const PLUGIN_PERMISSIONS = [
   // (`composer.transform`) rather than with the display-only grants.
   "composer.suggest",
   "agent.extension",
+  "agent.expert",
   // Renderer slots (`docs/plugin-plan/ui/`): the entry module loads into the
   // host renderer's own document, so the surface it can touch is the
   // renderer itself. One umbrella permission, like `agent.extension`.
@@ -1860,6 +1957,9 @@ export function validateManifest(raw: unknown): {
   ) {
     return { ok: false, error: "contributes.agentExtensions requires the agent.extension permission" };
   }
+  if (!contributesError && m.contributes?.experts?.length && !(Array.isArray(m.permissions) && m.permissions.includes("agent.expert"))) {
+    return { ok: false, error: "contributes.experts requires the agent.expert permission" };
+  }
   if (
     !contributesError &&
     (m.contributes?.providers?.length ?? 0) > 0 &&
@@ -1948,6 +2048,8 @@ export function validateContributions(
   }
   const cardsError = validateContextCardDeclarations(contributes.contextCards);
   if (cardsError) return cardsError;
+  const expertsError = validateExpertContributions(contributes.experts);
+  if (expertsError) return expertsError;
 
   if (contributes.sessionCollaborationSidebar !== undefined && contributes.sessionCollaborationSidebar !== true) {
     return "contributes.sessionCollaborationSidebar must be true when present";

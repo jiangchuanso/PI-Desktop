@@ -33,12 +33,15 @@ export type {
 export { COMPLETE_STAGE_TOOL_NAME } from "./modes/complete-stage-tool.js";
 export { modePolicyLevel } from "./modes/mode-policy.js";
 export * from "./runtime.js";
+export * from "./expert-finish-gate.js";
+export * from "./expert-runtime-bridge.js";
 export * from "./parent-host-proxy.js";
 export * from "./plugin-skills.js";
 export * from "./plugin-skills-prompt.js";
 export * from "./plugin-session-context.js";
 export { readSessionHistoryPages } from "./session-history-archive.js";
 export * from "./one-shot-complete.js";
+export * from "./plugin-agent-run.js";
 export * from "./prompt-templates.js";
 export * from "./provider-headers.js";
 export {

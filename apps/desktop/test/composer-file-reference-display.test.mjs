@@ -61,7 +61,7 @@ test("accepted files become compact references while folder browsing keeps compl
     composer,
     /Boolean\(fileReference\.plugin\) \|\|[\s\S]*?fileReference\.kind === "session" \|\|[\s\S]*?isPersistedScratchReference\(fileReference\.path\)/,
   );
-  assert.match(composer, /kept = current\.filter\(survives\)/);
+  assert.match(composer, /const kept = references\.filter\(survives\)/);
   assert.doesNotMatch(
     composer,
     /current\.filter\(\(fileReference\) => Boolean\(fileReference\.token\)\)/,
@@ -89,7 +89,7 @@ test("composer renders atomic inline chips and serializes paths on send", () => 
   );
   assert.match(
     composer,
-    /sendPrompt\(\s*inlineContent,\s*submittedDraft,\s*activeSessionId \?\? undefined,\s*captureAcceptedSession,\s*\)/,
+    /sendPrompt\(\s*inlineContent,\s*submittedDraft,\s*activeSessionId \?\? undefined,\s*captureAcceptedSession,\s*promoteDraft,\s*\)/,
   );
   assert.match(composer, /serializeInlineComposerFileReferences\(/);
   assert.match(composer, /current\.filter\(/);

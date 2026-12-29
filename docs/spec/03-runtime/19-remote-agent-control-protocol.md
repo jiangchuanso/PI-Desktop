@@ -735,6 +735,53 @@ derive from it.
   device's roles closes its connections, so it returns with the new roles.
 - Provider and secret operations are write-only for secrets: they set, replace,
   delete and test, and return only whether a secret exists.
+- `provider/*`, `modelConfig/*`, `setting/*`, `network/testProxy`,
+  `commandShell/list`, `plugin/providerCatalog`, `secret/*` and `jev/test`
+  require `owner`. Desktop binds them; a Host that does not omits them from
+  `operations`. `secret/*` accepts only the app keys a client manages.
+- `mcp/*`, `skill/*`, `subagent/*`, `agent/instructions*` and `projectGroup/list`
+  require `owner`. Environment and header values of an MCP server are replaced by
+  `REDACTED_VALUE` in every result, including import scans, and removed from status
+  text. The marker keeps a saved value only for the same HTTP origin or stdio
+  command. Commands, arguments and URLs are returned as configured.
+- `mcp/importRun` takes its values from the Host's latest scan.
+- `plugin/*` and `market/*` require `owner`. `market/install` carries the
+  permissions its user accepted and answers when the install ends; a client gives
+  it a long timeout and reads `market/installProgress` after a `pluginInstall`
+  notice, sent at most every 300 ms. The last report stays until the next install
+  of that plugin. Manifests do not mark credentials, so the Host replaces a text or
+  JSON setting whose key or title names one with `REDACTED_VALUE` and keeps the
+  saved value when the marker comes back.
+- `scheduled/*` requires `owner`, because a task runs without anyone present and may
+  carry its own permission mode. Times are the Host's local time. `scheduled/execute`
+  answers when the run is admitted. `scheduled/targets` lists the projects and
+  conversations an editor can offer, without content, model or permission mode.
+- `update/*`, `storage/*` and `browserCookie/*` require `owner`. `update/install`,
+  `storage/clearCache` and `storage/removeBackup` answer `{ accepted: true }`, then
+  the Host restarts; the client reconnects and reads the state again. An install
+  without a finished download answers `CONFLICT`. Cookies never leave the Host.
+- `computer/*` requires `owner` and only reads or ends a grant. No operation creates
+  one, lists windows or sends input. `computer/requestPermission` opens the system's
+  permission page on the Host. A `computer` notice follows each grant change.
+- `notification/list` requires `viewer`; `markRead`, `markAllRead` and `clear` require
+  `controller`. A `notification` notice follows each change.
+- `configSync/*` and `remoteHost/*` require `owner`. Storage keys, backup passwords,
+  SSH passwords and pairing codes are write-only and removed from errors. A client
+  rereads `configSync/getState` after a `configSync` notice and
+  `configSync/progress` after a `configSyncProgress` notice; reading announces
+  nothing. Projects and sessions of a remote host are not offered yet.
+- `provider/oauthStart` and `mcp/oauthStart` run a sign-in on the Host without
+  opening a browser there. Progress is read with `…/oauthEvents { loginId, after }`
+  after a `provider` or `mcp` change notice. `mcp/oauthRespond { url }` hands the
+  final callback address to the Host's own loopback listener, which checks its
+  state; `ok: false` means it does not belong to this sign-in. Only the device that started a sign-in can
+  read, answer or cancel it. A lost connection does not end it. Answers are
+  write-only.
+- `setting/set` takes `patch`, the changed fields only, and the Host merges them,
+  so two open clients do not undo each other. Desktop then re-reads its snapshot.
+- `setting/get` replaces a saved proxy password with a fixed marker. Sending the
+  marker back keeps the password only while scheme, host, port and user are
+  unchanged; otherwise the Host answers `INVALID_ARGUMENT`.
 - Desktop classifies every IPC channel as bound, client-local, desktop-shell
   only, retired or pending. An unclassified channel fails CI.
 
@@ -1159,6 +1206,11 @@ behaves alike and no second authenticated endpoint exists:
    bytes succeeds, anything else at a wrong offset is rejected.
 3. `attachment/complete` triggers verification of size, hash and content type.
 
+Without `sessionId` the file is for the Host itself and needs `owner`. It waits in
+a private directory until an operation takes its id (`plugin/installFromPackage`,
+`skill/import`), which removes it whatever the outcome. No operation accepts a path
+in its place, and such a file cannot be attached to a turn.
+
 Downloads use `blob/read { ref, offset, length }`. `ref` is the content address
 (`attachments/<sha256>`) a transcript attachment carries; it is never a path.
 `turn/start` takes attachment ids in `input.attachments`.
@@ -1227,8 +1279,8 @@ with the unscheduled browser milestone.
 ### 11.2 HTTP/JSON + SSE (`RACP-HTTP`, browser profile)
 
 D696 reserves this binding: browser clients use `RACP-WS`, and no client is
-planned for the mapping below. The WebUI's private `/v1/*` routes are not this
-binding and are removed when the page migrates.
+planned for the mapping below. The WebUI's former private `/v1/*` routes
+were not this binding and are gone.
 
 | Operation family | HTTP mapping |
 |---|---|

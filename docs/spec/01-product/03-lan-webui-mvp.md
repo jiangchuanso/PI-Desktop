@@ -65,14 +65,22 @@ numbers refer to the [WebUI acceptance catalog](../06-delivery/e2e/live-and-remo
    or five failed attempts. Only Desktop can generate a code. The browser accepts
    pasted digits with spaces, dashes or full-width forms and does not consume
    attempts for malformed input or duplicate submits while pairing.
+   **Phone app** in the same dialog shows a different QR code for the installed
+   app. It carries the Host key and a single-use token that expires after five
+   minutes, and the app connects through an encrypted channel
+   ([ADR](../../adr/racp-native-secure-channel.md)). A paired app stays paired until
+   it is removed or the service is turned off, and keeps its pairing when the
+   computer's address changes. **Reset app key** removes every paired app and
+   leaves browsers alone.
 4. Devices shows the label and last activity of each paired browser. **Remove**
    and browser sign-out invalidate that device's cookie and streams. Turning
    off in Settings closes the listener and revokes every pairing. The next
    launch stays off and retains only the last binding for manual enablement.
    Closing a browser tab is not sign-out.
-   **Tool approvals** is on for new pairings and saved devices without a
-   recorded preference. Desktop Settings can turn it off for an individual
-   device. A recorded off setting is preserved on upgrade.
+   Each device has an access level: **View only**, **Operate**, **Operate and
+   approve** or **Full control**. New pairings get Full control, which the pairing
+   dialog states. Desktop can lower it at any time, and an open connection closes
+   at once. Pairings from before access levels move to the nearest one.
 5. Minimizing or hiding Desktop does not stop the service. Phone backgrounding,
    Wi-Fi loss or closing a tab does not stop it. A browser cannot generate a
    pairing code, change its device grant or approve a Plan/Goal. Sleep makes
@@ -109,17 +117,17 @@ The operator supplies a dedicated HTTPS site at `/` and a trusted proxy on
 the Desktop computer. Never publish the LAN pairing port.
 
 The main-window `public` admin actions start, stop, retry, change the password,
-revoke a session or change its tool-approval preference. The optional
+revoke a session or change its access level. The optional
 `publicAccess` view has only enabled/running state, port, devices and error;
 older LAN clients can ignore it. Store the opt-in and password verifier
 separately. Restore the exact loopback binding on restart, never fall back
 to a different interface or port. A failed restore can be retried or disabled.
 Turning access off forgets the verifier and does not touch LAN state.
 
-`GET /v1/me` advertises `X-PI-WebUI-Auth: password` even on 401 for this
+`GET /session` advertises `X-PI-WebUI-Auth: password` even on 401 for this
 listener. The HTTPS browser submits `POST /login` with a password and optional
 device label instead of a code. Success returns the same paired state and
-WebUI access as LAN, except that per-device tool approvals start **off**.
+WebUI access as LAN, including Full control by default.
 This is not read-only access and does not override Desktop Auto mode. Public
 sessions last at most 12 hours, do not survive a Desktop restart, and end on
 sign-out, revocation, password change or disable. Only a password change or
@@ -248,8 +256,17 @@ conversation once, so the phone's prompt appears there. Turns started on Desktop
 already hold their live rows: their end re-reads nothing, whether or not the
 WebUI service is enabled.
 
-The browser API is a small WebUI-specific HTTP surface with JSON responses and same-origin SSE
-change notices (`/v1/projects`, `/v1/sessions`, `/v1/sessions/:id[/history]`,
+The page talks to Desktop over `RACP-WS` (§10). It reads and organizes through
+`project/catalog`, `project/organize`, `session/catalog`, `session/organize`,
+`session/conversation`, `session/transcript`, `session/models`,
+`session/selectModel`, `session/selectThinking` and `session/context`, and acts
+through `session/create`, `turn/*`, `attachment/*` and `approval/respond`. It
+refetches a view when a Host or session event arrives. HTTP serves the static
+page, `/pair`, `/login`, `GET /session` (sign-in state) and `/logout`.
+
+The private HTTP routes below stay for one step so an already open page keeps
+working. They run the same views and rules, whose behavior this section defines.
+They are JSON responses and same-origin SSE change notices (`/v1/projects`, `/v1/sessions`, `/v1/sessions/:id[/history]`,
 `/v1/sessions/:id/context`, `/v1/sessions/:id/turns`,
 `/v1/turns/:id:interrupt|:cancel`, `…/organize`). It
 maps onto existing Desktop handlers and Agent Host turn admission rather than
@@ -538,7 +555,7 @@ settings) and `apps/desktop/src/features/lan-webui/lan-catalog-sync.ts`
 | W01 | Independent opt-ins for LAN code pairing and password sign-in behind a local HTTPS proxy; explicit disable revokes that profile | Built-in TLS termination |
 | W02/W03 | Local projects and temporary conversations; search; archived filter; rename, pin, archive/restore with revision conflicts; new session in the explicit project; conversations of an archived project read-only until the project is restored | Reuse of an existing empty session |
 | W04 | Paged history; live assistant text; send/queue text and attachments; cancel queued; stop the named turn; device-scoped one-time tool approvals with Desktop fallback, “waiting on Desktop” when the grant is off or input is required | Answering ordinary questions from the browser |
-| W05 | Idempotency keys for every mutation; SSE change notices with refetch; reconnect banner | Cursor-based replay (refetch is used instead) |
+| W05 | Idempotency keys for every mutation; RACP events with cursor replay and refetch; reconnect banner | — |
 | W06 | Device revocation; Desktop permission policy for eligible LAN turns with a durable ceiling; default approvals for the initiating device; Plan/Goal and remote sessions read-only or hidden | Idle (30 min) session expiry; canceling already queued work on device revocation |
 | W07 | Phone-first layout, 44 px targets, English and Simplified Chinese, IME-safe Enter | Screen-reader and large-catalog qualification |
 | W08 | Existing names, pins and archives keep working; browser edits survive stale sidebar writes | — |
@@ -555,3 +572,30 @@ scope, file preparation and cleanup), `lan-webui-tool-approvals.test.mjs`
 (isolated Desktop System settings).
 The phone-size Electron Chromium journey runs separately with
 `pnpm test:e2e:lan-webui` on the Electron-equipped CI runner.
+
+## 10. Planned migration to RACP 1.1
+
+Sections 1–9 describe the shipped WebUI and stay normative until the migration
+ships. [Unified control](../../adr/racp-unified-control.md) then changes:
+
+| Area | Now | After migration |
+|---|---|---|
+| Transport | `RACP-WS` with cursor replay; private `/v1/*` kept for open pages | HTTP keeps static assets, `/login`, `/pair`, `/session` and `/logout` |
+| Access after pairing | Same base access for every device | Device roles, **Full control** by default; lower or revoke on Desktop |
+| Tool approvals | Per-device switch, own turns, `Bash`, `Write` and `Edit` | `approver` or `owner`, any request the session shows, including Plan and Goal |
+| Scope | Local projects and ordinary Agent conversations | Everything the Desktop user can do except the Desktop shell |
+| Provider keys | Never requested | Write-only entry |
+
+- A paired browser stays paired. It moves to the nearest role and gains full
+  control only by an explicit action on Desktop.
+- The pairing dialog states that Full control can run commands and change any
+  setting, and that a LAN browser connection is not encrypted.
+- An outdated page that still calls `/v1/*` receives `410` and asks for a reload.
+- Remote operations still never change the Desktop user's current project,
+  session, draft or scroll position.
+- **Shipped:** both listeners serve `RACP-WS` at `/v1/racp/ws` and the page uses
+  it for everything after sign-in. Desktop's own changes reach it as host events.
+  A Public WebUI proxy must forward WebSocket upgrades. **Remaining:** answer
+  `/v1/*` with `410`.
+- The migration must keep E2E-269 through E2E-277 passing, updated only where
+  the table above changes the expected result.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { glob, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { IPC, JEV_API_KEY_SECRET_REF, RACP_OPERATIONS, REDACTED_PROXY_PASSWORD, REDACTED_VALUE } from "@pi-desktop/shared";
@@ -84,6 +84,9 @@ async function setup(t, { roles, failing = false } = {}) {
     ...Object.fromEntries(Object.keys(IPC.invoke).filter((name) => /^(updates|storage|browserCookies|computer|notification)[A-Z]/.test(name)).map((name) => [IPC.invoke[name], () => ({ ok: true })])),
     // Each quotes what it was given, as a storage server or an SSH client may.
     ...Object.fromEntries(Object.keys(IPC.invoke).filter((name) => /^(configSync|remoteHost)[A-Z]/.test(name)).map((name) => [IPC.invoke[name], (input) => quoting(JSON.stringify(input ?? {}))])),
+    ...Object.fromEntries(Object.keys(IPC.invoke).filter((name) => /^(project(Group|Memory|Remove)|sessionImport|worktreeSetupCommand|voice(Get|Download|Delete|Update))/.test(name)).map((name) => [IPC.invoke[name], () => ({ ok: true })])),
+    // Git repeats the address it was given.
+    [IPC.invoke.projectCloneCheckout]: ({ url }) => { if (failing) throw new Error(`fatal: unable to access '${url}'`); return { path: "/work/a", name: "a" }; },
     [IPC.invoke.scheduledExecute]: () => ({ sessionId: "s-run", runId: "run-1" }),
     [IPC.invoke.projectList]: () => ({ projects: [{ id: 1, path: "/work/a", name: "a", pinned: false, createdAt: 0, lastOpenedAt: 0 }] }),
     [IPC.invoke.sessionList]: () => ({ sessions: [
@@ -182,6 +185,9 @@ const calls = [
   ["provider/oauthDelete", { providerId: "p1" }],
   ["plugin/list", {}],
   ["plugin/services", {}],
+  ["plugin/themes", {}],
+  ["plugin/scenicThemesDestinations", {}],
+  ["plugin/scenicThemesSetBlur", { pluginId: "acme.search", themeId: "plugin:acme.search:sea", blur: 4 }],
   ["plugin/enable", { id: "acme.search" }],
   ["plugin/disable", { id: "acme.search" }],
   ["plugin/uninstall", { id: "acme.search" }],
@@ -237,6 +243,7 @@ const calls = [
   ["configSync/unlock", { backupPassword: SENTINEL }],
   ["configSync/approve", { input: { approvalId: "a", digest: "d" } }],
   ["configSync/reject", { input: { approvalId: "a", digest: "d" } }],
+  ["configSync/mapProject", { logicalId: "p", path: "/work/a", paths: ["/work/a"] }],
   ["configSync/listHistory", {}],
   ["configSync/restore", { input: { revisionId: "r", acknowledgePropagation: true } }],
   ["configSync/changePassword", { input: { currentPassword: SENTINEL, newPassword: SENTINEL } }],
@@ -247,6 +254,38 @@ const calls = [
   ["remoteHost/bootstrap", { input: { host: "box", label: "Box", password: SENTINEL } }],
   ["remoteHost/reconnect", { hostKey: "box" }],
   ["remoteHost/remove", { hostKey: "box" }],
+  ["projectGroup/create", { name: "A", folders: ["/work/a"] }],
+  ["projectGroup/rename", { groupId: "g", name: "B" }],
+  ["projectGroup/update", { groupId: "g", name: "B", folders: ["/work/a"], primary: "/work/a" }],
+  ["projectGroup/memoryGet", { groupId: "g" }],
+  ["projectGroup/memorySave", { groupId: "g", entries: [] }],
+  ["projectGroup/instructionsGet", { groupId: "g" }],
+  ["projectGroup/instructionsSave", { groupId: "g", content: "Be brief." }],
+  ["project/memoryGet", { projectPath: "/work/a" }],
+  ["project/memorySave", { projectPath: "/work/a", entries: [] }],
+  ["project/remove", { path: "/work/a", deleteGroup: true }],
+  ["project/clone", { url: `https://me:${SENTINEL}@git.example/a.git`, parentPath: "/work" }],
+  ["session/importScan", {}],
+  ["session/replaceMessages", { sessionId: "s-a1", messages: [] }],
+  ["session/importRun", { items: [] }],
+  ["worktree/setupCommandGet", { projectId: "g-a" }],
+  ["worktree/setupCommandSet", { projectId: "g-a", command: "pnpm install" }],
+  ["voice/getModels", {}],
+  ["voice/downloadModel", { modelId: "m" }],
+  ["voice/deleteModel", { modelId: "m" }],
+  ["voice/updateSettings", { settings: {} }],
+  ["remoteHost/projects", { hostKey: "box" }],
+  ["remoteHost/browseProjects", { hostKey: "box", path: "/srv" }],
+  ["remoteHost/registerProject", { hostKey: "box", path: "/srv/a" }],
+  ["remoteHost/sessions", { hostKey: "box" }],
+  ["remoteHost/createSession", { hostKey: "box", projectId: "p" }],
+  ["remoteHost/syncProviders", { hostKey: "box", providerIds: ["p1"], setDefault: false }],
+  ["projectGroup/createRemote", { hostKey: "box", name: "A", path: "/srv/a" }],
+  ["browser/getPages", { sessionId: "s-a1" }],
+  ["browser/getFrame", { sessionId: "s-a1", tabId: "tab-1" }],
+  ["browser/navigate", { sessionId: "s-a1", url: "http://localhost:3000/" }],
+  ["browser/action", { sessionId: "s-a1", tabId: "tab-1", action: "reload" }],
+  ["browser/input", { sessionId: "s-a1", tabId: "tab-1", input: { type: "key", key: "Enter" } }],
   ["modelConfig/importScan", {}],
   ["modelConfig/importRun", { items: [] }],
   ["setting/get", {}],
@@ -263,7 +302,7 @@ test("every settings operation is covered here and only an owner may call it", a
   const { client, received } = await setup(t, { roles: ["controller", "approver"] });
   const device = ["device/list", "device/setRoles", "device/revoke", "session/revoke"];
   const covered = new Set(calls.map(([name]) => name));
-  const admin = owned.filter((name) => client.supports(name) && !device.includes(name) && !/^(project|session|terminal|workspace)\//.test(name));
+  const admin = owned.filter((name) => client.supports(name) && !device.includes(name) && !/^(project\/(register|browse)$|session\/(revoke|delete)$|terminal\/|workspace\/)/.test(name));
   assert.deepEqual(admin.filter((name) => !covered.has(name)), [], "a new owner operation needs a sentinel case");
   for (const [name, params] of calls) await assert.rejects(client.call(name, params), { code: "FORBIDDEN" }, name);
   assert.deepEqual(received, []);
@@ -573,4 +612,127 @@ test("a phone follows a sync without its reads announcing themselves", { timeout
   while (!seen.includes("upToDate")) await new Promise((resolve) => setTimeout(resolve, 20));
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(reads, 1, "one notice, one read");
+});
+
+test("reading a conversation's work needs viewer, changing it controller, and only this computer's sessions answer", async (t) => {
+  const { handlers, pair, page: _ } = await setup(t);
+  const received = [];
+  handlers.set(Object.fromEntries(Object.values(IPC.invoke).map((channel) => [channel, () => ({ ok: true, sessions: [] })])), received);
+  const s = { sessionId: "s-a1" };
+  const reads = [["session/searchContext", { ...s, messageId: "m", query: "x" }], ["session/usageCost", s], ["session/collaboration", s], ["subagentRun/list", s], ["backgroundTask/list", {}],
+    ["backgroundTask/output", { id: "b", stdoutOffset: 0 }], ["goal/get", s], ["worktree/preview", s], ["worktree/behind", s], ["worktree/behindAll", {}], ["worktree/pendingWork", s], ["worktree/setupLog", s],
+    ["worktree/probe", { projectId: "g-a" }], ["workspace/index", s], ["workspace/search", { ...s, query: "x" }], ["workspace/reviewTurns", s], ["workspace/reviewChanges", s],
+    ["workspace/reviewContext", { ...s, snapshotId: "x", context: 3 }], ["composer/commands", s], ["stat/getTokenUsageHistory", { bucket: "day" }],
+    ["expert/list", { projectId: "g-a" }], ["expert/resolve", s], ["expert/pendingConfirmations", s], ["mode/catalog", {}], ["mode/read", { id: "m" }], ["mode/validate", { id: "m", source: "" }], ["mode/skills", { id: "m" }], ["mode/runGet", s],
+    ["session/collaborationList", {}], ["speech/getStatus", {}]];
+  const run = { ...s, runId: "r", expectedRevision: 1 };
+  const decisions = [["expert/confirmResolve", { ...s, confirmationId: "c", actionId: "ok" }], ["mode/runResolve", { ...run, action: "approve" }]];
+  const writes = [["session/moveProject", { ...s, projectId: "g-b" }], ["session/deleteMessage", { ...s, messageId: "m" }], ["turn/reorder", { turnId: "t", direction: "up" }], ["subagentRun/stop", s],
+    ["backgroundTask/stop", { id: "b" }], ["backgroundTask/stopSession", s], ["backgroundTask/cancelContinuation", { id: "b" }], ["goal/start", { ...s, objective: "Ship" }], ["goal/update", { ...s, expectedRevision: 1, objective: "Ship" }],
+    ["goal/setStatus", { ...s, expectedRevision: 1, status: "paused" }], ["goal/clear", s], ["worktree/merge", { ...s, previewToken: "p" }], ["worktree/sync", s],
+    ["workspace/reviewRollback", { ...s, snapshotId: "x" }], ["workspace/reviewRollbackFile", { ...s, snapshotId: "x" }],
+    ["task/enterPlan", s], ["task/exitPlan", s], ["task/startGoal", { ...s, objective: "Ship" }], ["mode/runControl", { ...run, action: "pause" }], ["mode/runUpdate", { ...run, input: "more" }],
+    ["extension/commandRun", { ...s, name: "hi", args: "" }], ["extension/uiRespond", { promptId: "p" }], ["session/retractPendingPrompt", { ...s, userMessageId: "m" }], ["speech/synthesize", { ...s, text: "hello" }]];
+  const viewer = await (await pair("Viewer", ["viewer"])).connect();
+  const controller = await (await pair("Controller", ["controller"])).connect();
+  for (const [name, params] of reads) await viewer.call(name, params);
+  for (const [name, params] of writes) {
+    await assert.rejects(viewer.call(name, params), { code: "FORBIDDEN" }, name);
+    await controller.call(name, params);
+  }
+  const approver = await (await pair("Approver", ["approver"])).connect();
+  for (const [name, params] of decisions) {
+    await assert.rejects(controller.call(name, params), { code: "FORBIDDEN" }, name);
+    await approver.call(name, params);
+  }
+  assert.equal(received.length, reads.length + writes.length + decisions.length, "each reaches its one handler once");
+  const before = received.length;
+  for (const [name, params] of [...reads, ...writes].filter(([, params]) => params.sessionId)) {
+    await assert.rejects(controller.call(name, { ...params, sessionId: "remote:box:1" }), { code: "NOT_FOUND" }, name);
+  }
+  assert.equal(received.length, before);
+});
+
+test("a paired owner sees and uses a browser tab, and only that tab", async (t) => {
+  const { client, browser } = await setup(t);
+  const page = { sessionId: "s-a1", tabId: "tab-1" };
+  assert.deepEqual((await client.call("browser/getPages", { sessionId: "s-a1" })).pages.map(({ tabId }) => tabId), ["tab-1"]);
+  const first = await client.call("browser/getFrame", page);
+  assert.equal(Buffer.from(first.picture.data, "base64").toString(), "picture 0");
+  assert.equal((await client.call("browser/getFrame", { ...page, after: first.tag })).picture, undefined, "an unchanged page sends no picture");
+
+  await client.call("browser/input", { ...page, input: { type: "tap", x: 0.5, y: 0.25 } });
+  assert.deepEqual(browser.used.map(([, { type, x, y }]) => [type, x, y]), [["mouseMoved", 200, 200], ["mousePressed", 200, 200], ["mouseReleased", 200, 200]]);
+  assert.ok((await client.call("browser/getFrame", { ...page, after: first.tag })).picture, "a changed page does");
+  for (const input of [{ type: "tap", x: 2, y: 0 }, { type: "key", key: "F12" }, { type: "script", text: "1" }]) {
+    await assert.rejects(client.call("browser/input", { ...page, input }), { code: "INVALID_ARGUMENT" });
+  }
+
+  for (const [name, more] of [["browser/getFrame", {}], ["browser/navigate", { url: "https://example.com" }], ["browser/action", { action: "back" }], ["browser/input", { input: { type: "key", key: "Tab" } }]]) {
+    await assert.rejects(client.call(name, { sessionId: "s-b1", tabId: "tab-1", ...more }), { code: "NOT_FOUND" }, `${name} stays in its session`);
+    await assert.rejects(client.call(name, { sessionId: "remote:box:1", tabId: "tab-1", ...more }), { code: "NOT_FOUND" }, name);
+  }
+  browser.pages[0].loadError = "ERR_CONNECTION_REFUSED";
+  assert.deepEqual(Object.keys(await client.call("browser/getFrame", page)), ["state"], "a failed page shows no old picture");
+  browser.openTab = async () => { throw Object.assign(new Error("The Browser plugin is unavailable."), { code: "UNAVAILABLE" }); };
+  await assert.rejects(client.call("browser/navigate", { sessionId: "s-a1", url: "https://example.com" }), { code: "CONFLICT" });
+});
+
+test("files named in a message, transcript rewrites and plugin themes are the owner's", async (t) => {
+  const { handlers, pair } = await setup(t);
+  const received = [];
+  handlers.set(Object.fromEntries(Object.values(IPC.invoke).map((channel) => [channel, () => []])), received);
+  const s = { sessionId: "s-a1" };
+  const calls = [["workspace/resolveRef", { ...s, ref: "/etc/hosts" }, IPC.invoke.fsResolveRef], ["session/replaceMessages", { ...s, messages: [] }, IPC.invoke.sessionReplaceMessages],
+    ["plugin/themes", {}, IPC.invoke.pluginThemes], ["plugin/scenicThemesDestinations", {}, IPC.invoke.pluginScenicThemesDestinations],
+    ["plugin/scenicThemesSetBlur", { pluginId: "p", themeId: "plugin:p:a", blur: 4 }, IPC.invoke.pluginScenicThemesSetBlur]];
+  const approver = await (await pair("Approver", ["approver"])).connect();
+  const owner = await (await pair("Owner", ["owner"])).connect();
+  for (const [name, params] of calls) {
+    await assert.rejects(approver.call(name, params), { code: "FORBIDDEN" }, name);
+    await owner.call(name, params);
+    if (params.sessionId) await assert.rejects(owner.call(name, { ...params, sessionId: "remote:box:1" }), { code: "NOT_FOUND" }, name);
+  }
+  assert.deepEqual(received.map(([channel]) => channel), calls.map(([, , channel]) => channel));
+});
+
+test("the browser's pages call only what the bridge carries or hide it", async () => {
+  const root = new URL("../src/", import.meta.url);
+  const source = (path) => readFile(new URL(path, root), "utf8");
+  const carried = new Set((await source("webui/racp-bridge.ts")).match(/\binvoke\.\w+/g).map((match) => match.slice(7)));
+  const channels = new Map([...(await source("lib/api.ts")).matchAll(/^ {2}(\w+): [\s\S]*?(?=^ {2}\w+: |^\};)/gm)]
+    .map(([body, name]) => [name, [...body.matchAll(/IPC\.invoke\.(\w+)/g)].map((match) => match[1])]));
+  /** Behind `isRemoteClient()`, or on a destination the browser does not list. */
+  const hidden = new Set(["appOpenFeedback", "closeBehaviorGet", "closeBehaviorSet", "devtoolsToggle", "logOpenFolder", "pluginCreateFromTemplate", "pluginImportExtension", "pluginLoadDev",
+    "pluginLoadDevConfirm", "pluginOpenPanel", "pluginScenicThemesSetBlur", "skillReveal", "startupAnimationOpenFolder", "startupAnimationStatus", "storageChoose", "storageMigrate", "subagentReveal",
+    "subagentSkillPreview", "windowControl"]);
+  const missing = new Set();
+  for (const pattern of ["pages/{PluginsPage,ScheduledPage}.tsx", "features/{plugins,scheduled}/*.{ts,tsx}", "features/settings/**/*.{ts,tsx}", "components/{settings,plugins}/*.{ts,tsx}", "components/Project*Dialog.tsx", "webui/*.{ts,tsx}"]) {
+    for await (const path of glob(pattern, { cwd: root })) {
+      for (const [, name] of (await source(path.replaceAll("\\", "/"))).matchAll(/\bapi\s*\.\s*(\w+)/g)) {
+        for (const channel of channels.get(name) ?? []) if (!carried.has(channel) && !hidden.has(channel)) missing.add(`${channel} (${path})`);
+      }
+    }
+  }
+  assert.deepEqual([...missing], []);
+});
+
+test("a phone transcribes its own recording, and no reply names a file", async (t) => {
+  const { handlers, pair } = await setup(t);
+  const heard = [];
+  handlers.set({
+    [IPC.invoke.speechTranscribe]: async ({ path, ...input }) => { heard.push({ ...input, text: await readFile(path, "utf8") }); return { text: "hello" }; },
+    [IPC.invoke.speechSynthesize]: () => ({ path: "/data/scratch/s-a1/speech.mp3", mimeType: "audio/mpeg", dataUrl: "data:audio/mpeg;base64,AA==" }),
+  }, []);
+  const phone = await (await pair("Phone", ["controller"])).connect();
+  const other = await (await pair("Other", ["controller"])).connect();
+  const bytes = Buffer.from("sound");
+  const { attachment } = await phone.call("attachment/create", { sessionId: "s-a1", name: "note.webm", mimeType: "audio/webm", sizeBytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+  await phone.call("attachment/append", { attachmentId: attachment.id, offset: 0, data: bytes.toString("base64") });
+  await phone.call("attachment/complete", { attachmentId: attachment.id });
+  const request = { sessionId: "s-a1", attachmentId: attachment.id, mimeType: "audio/webm" };
+  await assert.rejects(other.call("speech/transcribe", request), { code: "NOT_FOUND" });
+  assert.deepEqual(await phone.call("speech/transcribe", request), { text: "hello" });
+  assert.deepEqual(heard, [{ sessionId: "s-a1", mimeType: "audio/webm", text: "sound" }]);
+  assert.deepEqual(await phone.call("speech/synthesize", { sessionId: "s-a1", text: "hi" }), { mimeType: "audio/mpeg", dataUrl: "data:audio/mpeg;base64,AA==" });
 });

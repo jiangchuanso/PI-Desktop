@@ -6,6 +6,7 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 
+import { RacpError } from "@pi-desktop/agent-host";
 import type { AgentHost } from "@pi-desktop/agent-host";
 import {
   RacpServer, createNoiseAcceptor, createRacpSocketAcceptor,
@@ -16,6 +17,9 @@ import { AttachmentUploads } from "@pi-desktop/host-runtime";
 import { IPC, RACP_DEFAULT_LIMITS, type McpOAuthLoginEvent, type OAuthLoginEvent, type PluginInstallProgress, type RacpRole } from "@pi-desktop/shared";
 import type { EncryptionPort } from "../remote/remote-host-registry";
 import { createAdminOperations } from "./admin";
+import type { RemotePluginUi } from "../plugin-remote-ui";
+import type { RemoteBrowser } from "./browser";
+import type { RemoteLiveVoice } from "./live-voice";
 import { createChangeFeed } from "./change-feed";
 import { createHostIdentity } from "./identity";
 import { createDesktopOperations, wireError, type RacpHostLink } from "./operations";
@@ -41,6 +45,10 @@ export type DesktopRacpHostDeps = {
   projectPath?(projectId: string): Promise<string>;
   /** Protects the app key; without it only file permissions do. */
   encryption?: EncryptionPort;
+  liveVoice?: RemoteLiveVoice;
+  browser?: RemoteBrowser;
+  pluginUi?: RemotePluginUi;
+  shrink?(jpeg: Buffer): Buffer;
   sendToRenderer(channel: string, payload: unknown): void;
   log(level: "info" | "warn" | "error", message: string, data?: Record<string, unknown>): void;
   browseRoot?: string;
@@ -56,12 +64,20 @@ export function createDesktopRacpHost(deps: DesktopRacpHostDeps) {
   const identity = createHostIdentity(deps.dataDir, deps.encryption);
   const uploads = new AttachmentUploads({ dataDir: deps.dataDir, limits: { maxBytes: RACP_DEFAULT_LIMITS.maxAttachmentBytes } });
   const admin = createAdminOperations({
+    browser: deps.browser,
+    pluginUi: deps.pluginUi,
+    shrink: deps.shrink,
+    liveVoice: deps.liveVoice,
     uploads,
     invoke: <T>(channel: string, ...args: unknown[]) => (deps.invoke(channel, args) as Promise<T>).catch(wireError),
+    sessionIds: async () => new Set((await operations.sessions.list()).map(({ id }) => id).filter((id) => !/^(remote|native-pi):/.test(id))),
+    projectPath: (projectId) => (deps.projectPath
+      ? deps.projectPath(projectId).catch(wireError)
+      : Promise.reject(new RacpError("CAPABILITY_UNAVAILABLE", "projects are not offered"))),
     // Desktop must re-read its snapshot before its next save.
     changed: () => deps.sendToRenderer(IPC.event.settingsChanged, { refresh: true }),
   });
-  const operations = createDesktopOperations({ ...deps, uploads, admin: admin.operations });
+  const operations: RacpHostOperations = createDesktopOperations({ ...deps, uploads, admin: admin.operations });
   const feed = createChangeFeed({
     getAgentHost: deps.getAgentHost,
     listSessions: () => operations.sessions.list(),
@@ -157,6 +173,8 @@ export function createDesktopRacpHost(deps: DesktopRacpHostDeps) {
     },
     /** Close a device's connections. Revoking also cancels its queued turns and bars it for good. */
     async closeDevice(deviceId: string, options: { revoked: boolean }): Promise<void> {
+      deps.liveVoice?.callers.drop(deviceId);
+      deps.pluginUi?.drop(deviceId);
       await current?.server.closeDevice(deviceId, options);
     },
     observeEvent(channel: string, payload: unknown): void {

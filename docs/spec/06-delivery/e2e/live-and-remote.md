@@ -953,24 +953,28 @@ fixtures; do not use a user's running instance.
 
 - **Preconditions:** Desktop and two paired browsers can view an ordinary local
   Agent session. Use a deterministic fixture that prompts for Bash or Write;
-  keep a Plan/Goal session for the Desktop-only case.
+  prepare a Plan waiting for approval, a question and an Expert confirmation.
 - **Steps:** Pair the first browser, send a prompt under Ask, allow one request
   and deny the next with a follow-up draft present. Race a Desktop answer,
   retry the same request, open the session on a
   second browser, and lower the device below **Operate and approve**. Check
-  the saved preference with a Desktop restart. Start a Desktop turn and view a
-  Plan/Goal from the browser. Repeat the phone send under Accept Edits, Auto,
+  the saved preference with a Desktop restart. Start a Desktop turn and
+  decide its request from the browser. Read a long Plan, pick a permission mode
+  and approve it. Repeat the phone send under Accept Edits, Auto,
   and Inherit with Auto as the Desktop default. Check queued delivery after a
   mode change, delegated work, and a decision after its originating turn ends.
-  Where ordinary browser input is supported, answer a typed choice question
-  and race a second answer from Desktop; only the first valid answer wins.
-- **Expected:** Pairing enables one-time decisions for supported requests in
-  the device's own live turns. The card shows the operation label. Allow runs
+  Send one message as **Plan first** and one as **Work on a goal**. Read an
+  exchange's changes and undo one; undo it again after editing the file. Read
+  and stop a background command.
+  Answer a question with a choice and an own text while a refresh arrives, and
+  race a second answer from Desktop; only the first valid answer wins.
+- **Expected:** A device with the approver role sees every pending request with
+  its tool, risk, reason and arguments, whoever started the turn. Allow runs
   the fixture once, and Deny prevents it from running. The first valid
   decision wins. Drafts and Desktop navigation stay intact. A revoked or
-  lowered device and a settled request cannot run anything. Plan/Goal,
-  Desktop-originated requests, and requests from a device without the approver
-  role show no card in the browser. The page has no control for remembered grants or
+  lowered device and a settled request cannot run anything. A
+  device without the role sees that the conversation waits, and no content. A
+  refresh keeps the half-written answer, focus and reading position. The page has no control for remembered grants or
   changing the permission mode. Accept Edits allows in-workspace writes and
   prompts for Bash. Explicit or inherited Auto lets both run. Queued work
   follows the live Desktop policy within its recorded ceiling. A Host that
@@ -1225,6 +1229,90 @@ HTTP listener and local HTTPS reverse proxy with a fixture certificate):
   progress; `lan-webui-settings-page.e2e.mjs` for the phone pages. Real storage and
   SSH stay manual.
 - **Acceptance:** C, E.
+
+### E2E-RACP-projects: Manage projects from a phone
+
+- **Preconditions:** A paired phone with Full control and a folder with a repository
+  on the computer.
+- **Steps:** Add the folder, clone another repository, edit a project's folders,
+  instructions and memory, then delete it, once while a conversation in it runs.
+- **Expected:** Only folders below the user's home can be browsed. The computer shows
+  each change. Deleting keeps the folder and is refused while a turn runs.
+- **Automation:** `racp-admin-operations.test.mjs` for operations and clone errors;
+  `lan-webui-settings-page.e2e.mjs` for the phone page. A Windows computer stays manual.
+- **Acceptance:** C, E.
+
+### E2E-RACP-conversation-work: Find, move and merge a conversation from a phone
+
+- **Preconditions:** A paired phone; an isolated session with changes and an active
+  goal in a Git project, and a second project.
+- **Steps:** Search for a word only a message contains and open the result. Pause and
+  resume the goal. Merge the checkout, then repeat with a conflict. Move the
+  conversation to the other project, once while a turn runs.
+- **Expected:** The preview matches what lands. A conflict cannot be merged from the
+  phone. A running conversation is not moved. The computer shows each change.
+- **Automation:** `lan-webui-browser-user-path.e2e.mjs` for the phone page,
+  `racp-admin-operations.test.mjs` for roles and foreign sessions. A real repository
+  stays manual.
+- **Acceptance:** C, E.
+
+### E2E-RACP-browser: Use the computer's browser from a phone
+
+- **Preconditions:** A paired phone with Full control and a conversation whose
+  embedded browser shows a local page. The panel may be hidden on the computer.
+- **Steps:** Open **Browser** from the conversation menu. Tap a button, type into a
+  field, press Enter and swipe. Open a second tab, switch back, then close the tab on
+  the computer. Repeat with a device that has a lower role.
+- **Expected:** Each action shows in the next picture and on the computer. An
+  unchanged page sends no new picture, and nothing is requested once the panel is
+  closed. A closed tab leaves the list. The lower role is refused.
+- **Automation:** `racp-admin-operations.test.mjs` for operations,
+  `lan-webui-browser-user-path.e2e.mjs` for the phone page, and
+  `pnpm test:e2e:browser-remote` for a hidden page in real Electron.
+- **Acceptance:** C, E.
+
+### E2E-RACP-plugin-ui: Use a plugin from a phone
+
+- **Preconditions:** A paired phone with Full control; one plugin with a view and one
+  with a panel, one of them limited to another project.
+- **Steps:** Open **Plugins** from a conversation and each entry. Tap, type and scroll.
+  Open the same view on the computer. Disable the plugin while its page is open. Leave
+  the phone unattended for three minutes. Remove the phone with a page open.
+- **Expected:** Only plugins of this project are offered. The page fits the phone, and
+  the computer's own page and selection do not change. A disabled plugin or an
+  unattended page says it was closed and can be opened again. Removal closes it.
+- **Automation:** `racp-plugin-ui.test.mjs` for the rules,
+  `lan-webui-browser-user-path.e2e.mjs` for the phone page, and
+  `pnpm test:e2e:plugin-remote` for a sandboxed page in real Electron.
+- **Acceptance:** C, E.
+
+### E2E-RACP-live-voice: Call from a phone
+
+- **Preconditions:** Public WebUI over HTTPS, a paired phone with Full control and a
+  configured Live Voice service on the computer.
+- **Steps:** Open **Voice call** from a conversation, start, unmute and ask for work.
+  Interrupt the answer. Lock the computer. Turn the phone's network off briefly, then
+  for longer than 20 seconds. Start again and remove the phone on the computer.
+- **Expected:** Both sides hear each other and the work appears in the conversation.
+  Locking changes nothing. A short gap recovers and a long one ends the call. Removal
+  ends it at once. The computer's microphone is never used. A plain LAN page does not
+  offer the call.
+- **Automation:** `racp-live-voice.test.mjs` and `lan-webui-settings-page.e2e.mjs`, with a
+  fake voice service and microphone. A real service and phone stay manual.
+- **Acceptance:** C, E.
+
+### E2E-RACP-steer: Add to a running turn from a paired device
+
+- **Preconditions:** A paired `controller` client and a session whose turn runs
+  under the same permission mode that client would get.
+- **Steps:** Call `turn/steer` for the running turn, and repeat the request with the
+  same key. Call it again after the turn ends, and for a turn whose permissions are
+  wider than the client's own.
+- **Expected:** The message joins the running turn once and appears in the transcript
+  on every client. The ended turn answers `CONFLICT` and the wider one `FORBIDDEN`;
+  neither changes the transcript or the queue.
+- **Automation:** `packages/agent-host/src/agent-host.test.ts` and
+  `packages/racp/src/racp.test.ts`. A real provider is not covered.
 
 ### E2E-RACP-vendor-login: Sign in to a vendor account or MCP server from a phone
 

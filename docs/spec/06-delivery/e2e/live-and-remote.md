@@ -848,7 +848,9 @@ fixtures; do not use a user's running instance.
 - **Steps:** Start on a private interface. Open **Add device**, copy the address
   and code, then try pasting six digits with spaces or full-width digits. Scan
   a fresh QR with the phone camera and submit the prefilled code. Open a project
-  and a temporary conversation; add project C on Desktop. Repeat with cookies
+  and a temporary conversation; add project C on Desktop. With Full control,
+  open Settings over LAN HTTP without native `crypto.randomUUID` and verify
+  that the service list loads and a skill file uploads. Repeat with cookies
   blocked, wrong and expired codes, and rapid duplicate submit. Quit Desktop
   and launch it again; reopen the same address in the paired browser. Repeat
   with the saved port in use. Turn off the service in Settings and relaunch.
@@ -898,6 +900,8 @@ fixtures; do not use a user's running instance.
   interrupt the named active turn. Reopen the older B chat and load older pages.
   Delay a history response, switch chats, then release it. Load an older page
   in the current chat while a live update refreshes it.
+  Check that alternating notes and tools fold by exchange, the latest reply
+  stays visible, and expanding the summary preserves order across refreshes.
   Create a temporary conversation from its own entry, and one in B by switching
   the new-conversation page to B. Reopen B's chat from the menu's Recent list. Repeat with
   no configured model and with a pre-existing eligible empty conversation in B.
@@ -995,7 +999,9 @@ fixtures; do not use a user's running instance.
   a stale cursor/new epoch and slow-client overflow. Switch sessions while an
   old history page is outstanding. Separately restart Desktop and reconnect
   the same paired browser without re-enabling or submitting another code.
-- **Expected:** One original admission per intent, no automatic draft or tool
+  Drop packets without closing the socket; open the page while Desktop is down.
+- **Expected:** A silent connection is replaced within 30 seconds, or 8 after
+  foregrounding, and a page opened too early recovers by itself. One original admission per intent, no automatic draft or tool
   replay. A transient disconnect does not stop the turn. Cursor replay or a
   replacement snapshot restores committed and partial content, queue and
   pending input without gaps or duplicates. Late results do not repaint another

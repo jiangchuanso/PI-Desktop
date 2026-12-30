@@ -294,13 +294,22 @@ conversation; clients invalidate and
 refetch a scoped view rather than streaming every transcript. A deep link
 restores only the browser's navigation, after fresh authorization.
 
+The listener compresses text files for browsers that accept gzip. The entry page
+names its scripts and styles by content version, so an unchanged file is not
+requested again; other files are revalidated with an ETag. Larger `RACP-WS`
+frames are compressed too. A change notice never discards a read in progress:
+the page finishes it and reads once more, and a notice that changes nothing
+shown leaves the conversation in place. Opening Settings does not read the
+conversation list.
+
 `session/models` returns the configured model choices, the saved
 selection when it is still listed, and an opaque revision. The choices carry
 only provider/model IDs and display labels. `session/selectModel` accepts
 only `{ providerId, modelId, revision }` for that session.
 The server revalidates session eligibility, idleness, and the binding against
 the current local catalog. A stale selection returns `CONFLICT` rather than
-overwriting a newer edit. See [LAN model selection](../../adr/lan-webui-session-model-selection.md).
+overwriting a newer edit. The check and the write share one hold of the session
+operation, which is not reentrant. See [LAN model selection](../../adr/lan-webui-session-model-selection.md).
 
 For the same eligible conversations, `session/conversation` adds
 `thinking: { level, levels, revision }`. `session/selectThinking`
@@ -354,7 +363,8 @@ no turn uses is removed after an hour.
   it never reconstructs text by replay. Late results for an old route are
   discarded.
 - On loss, mark the view stale, keep the visible draft, disable mutations, and
-  reconnect with bounded backoff. Reattach on foregrounding. `UNAUTHORIZED`
+  reconnect with bounded backoff, also when the first connection fails. Reattach
+  at once on foregrounding or network return. `UNAUTHORIZED`
   requires pairing again; scope loss clears affected data; `CONFLICT` refreshes
   the record; busy/limit responses retain the draft and honor retry hints.
   Show meaningful terminal state after a desktop restart, not endless “running”.
@@ -504,7 +514,10 @@ truncate incoming files.
   in the composer (or the header when it is not editable). An empty one shows
   where it will run. Answers render the safe Markdown subset
   (no HTML, no remote images, only `http(s)` links opening in a new tab);
-  consecutive tool calls fold into one step summary; code blocks and the last
+  progress notes and tool calls before the latest reply in each exchange fold
+  into one expandable summary with tool count, names and any failure indicator.
+  The latest update stays visible; consecutive trailing calls still group together.
+  Code blocks and the last
   answer of each exchange offer Copy, confirmed on the control itself (with a
   non-secure-context fallback); content that arrives while the reader watches
   fades in, while refreshes and settling records stay still. A
@@ -546,7 +559,9 @@ truncate incoming files.
 
 A device with Full control sees **Settings** in the menu and rail. It opens
 `/settings.html`, a separate page built from Desktop's own Settings components,
-with a bridge that maps each IPC channel they use to one RACP operation. It
+with a bridge that maps each IPC channel they use to one RACP operation.
+Settings and uploads must work over LAN HTTP even when the browser lacks
+`crypto.randomUUID`; the page uses `crypto.getRandomValues` for UUID v4 instead. It
 offers **Conversation**, **Behavior**, **Models**, **Instructions**, **Skills**,
 **MCP**, **Subagents**, **Projects**, **System**, **Cloud sync**, **Remote hosts** and
 **Info**; a destination is added when its operations exist, and a

@@ -1,6 +1,6 @@
 {
   "name": "@pi-desktop/desktop",
-  "version": "0.26.0-beta.3",
+  "version": "0.26.0-beta.4",
   "desktopName": "pi-desktop.desktop",
   "private": true,
   "description": "PI-Desktop Electron application",
@@ -128,6 +128,7 @@
       "es",
       "fr",
       "ko",
+      "ja",
       "pt-BR",
       "pt_BR"
     ],

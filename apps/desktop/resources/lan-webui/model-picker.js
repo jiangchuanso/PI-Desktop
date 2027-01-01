@@ -2,7 +2,7 @@
 "use strict";
 
 (() => {
-  const { el, icon } = window.LanKit;
+  const { el, icon, anchor } = window.LanKit;
 
   window.createLanModelPicker = ({ t, errorText, load, save, refresh, onSavingChange }) => {
     let current = null;
@@ -117,8 +117,11 @@
       dialog.addEventListener("click", (event) => { if (event.target === dialog) dismiss(true); });
       document.body.append(dialog);
       dialog.showModal();
+      anchor(dialog, document.getElementById("model-trigger"));
       void reload();
     }
+
+    window.addEventListener("resize", () => { if (current?.dialog.classList.contains("anchored")) dismiss(true); });
 
     return {
       dismiss,
@@ -131,7 +134,7 @@
           id: "model-trigger", type: "button", class: "model-trigger", "aria-haspopup": "dialog",
           "aria-label": label ? t("selectModelCurrent", { name: label }) : t("selectModel"),
           onclick: () => open(sessionId),
-        }, [el("span", { text: label || t("selectModel") }), icon("chevron", "xs")]);
+        }, [...window.LanKit.modelLabel(t, label), icon("chevron", "xs")]);
       },
     };
   };

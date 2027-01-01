@@ -139,5 +139,5 @@ the internal `page = "chat"` route value; that value is not an operating mode.
 |---|---|---|
 | macOS Apple Silicon | Published | Primary development and acceptance platform; signing/notarization remains credential-gated |
 | macOS Intel | Published | Native x64 DMG/ZIP release lane; signing/notarization remains credential-gated |
-| Windows x64 | Published | NSIS installer, portable ZIP, and in-app update lane for NSIS; native qualification continues |
+| Windows x64 | Published | NSIS installer, portable ZIP and standalone portable EXE; only NSIS has an in-app update lane |
 | Linux x64 / arm64 | Published | AppImage, deb, and rpm packages (arm64 included); AppImage update lane; glibc 2.31+ (Ubuntu 20.04 / 银河麒麟 V10 SP1, Ubuntu 22.04, Debian 12, Fedora 36+); native qualification continues |

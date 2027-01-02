@@ -117,7 +117,9 @@ jobs:
 
   macos:
     name: Desktop macOS native tests
-    runs-on: macos-latest
+    # Fork CI has no priority access to macOS arm64 hosted runners; these
+    # Finder/bundle/signing fixture tests do not require arm64.
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7

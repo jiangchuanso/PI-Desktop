@@ -16,19 +16,19 @@ import {
   readAttachmentBlob,
 } from "@pi-desktop/host-runtime";
 import { DeviceTokenAuthenticator, RacpServer, base64urlnopad, bindRacpWebSocket, formatPairingUri, isLoopbackAddress, type RacpHostOperations, type WsBinding } from "@pi-desktop/racp";
-import { APP_VERSION, RACP_DEFAULT_LIMITS, RACP_WS_PATH, type AgentEventEnvelope } from "@pi-desktop/shared";
+import { APP_VERSION, RACP_DEFAULT_LIMITS, RACP_WS_PATH, publicRacpEndpoint, type AgentEventEnvelope } from "@pi-desktop/shared";
 
-import type { PiHostConfig } from "./config.js";
+import type { AiuoHostConfig } from "./config.js";
 import { FileCredentialStore, loadOrCreateHostId, loadOrCreateHostKey } from "./credentials.js";
 import { createHostOperations } from "./host-operations.js";
 import { createLogger, type HostLogger } from "./logger.js";
 import { TerminalService, loadPty } from "./terminal.js";
-import { createPiHostAdmin } from "./admin-operations.js";
+import { createAiuoHostAdmin } from "./admin-operations.js";
 import { prepareAdminDirectory, startAdminSocket } from "./admin-socket.js";
-import { createPiHostCatalog } from "./catalog.js";
+import { createAiuoHostCatalog } from "./catalog.js";
 import { createFileOrganization } from "./organization.js";
 
-export type PiHostApp = {
+export type AiuoHostApp = {
   hostId: string;
   address: { host: string; port: number };
   agentHost: AgentHost;
@@ -43,11 +43,16 @@ export type PiHostApp = {
 
 const APPROVAL_REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
 
-/** Addresses another machine can try. A wildcard bind lists this machine's own. */
-function endpoints({ host, port }: { host: string; port: number }): string[] {
-  const hosts = host !== "0.0.0.0" && host !== "::" ? [host]
-    : Object.values(networkInterfaces()).flatMap((entries) => entries ?? []).filter((entry) => !entry.internal && entry.family === "IPv4").map(({ address }) => address);
-  return hosts.map((address) => `ws://${address.includes(":") ? `[${address}]` : address}:${port}${RACP_WS_PATH}`);
+/** Addresses another machine can try. Public HTTPS comes first; a wildcard bind lists this machine's own. */
+export function pairingEndpoints({ host, port }: { host: string; port: number }, publicUrl?: string): string[] {
+  const local = isLoopbackAddress(host)
+    ? []
+    : (host !== "0.0.0.0" && host !== "::" ? [host]
+      : Object.values(networkInterfaces()).flatMap((entries) => entries ?? []).filter((entry) => !entry.internal && entry.family === "IPv4").map(({ address }) => address))
+      .map((address) => `ws://${address.includes(":") ? `[${address}]` : address}:${port}${RACP_WS_PATH}`);
+  if (!publicUrl) return local;
+  const primary = publicRacpEndpoint(publicUrl);
+  return [primary, ...local.filter((endpoint) => endpoint !== primary)];
 }
 
 /**
@@ -57,14 +62,16 @@ function endpoints({ host, port }: { host: string; port: number }): string[] {
  * would own for a local session — transcript, queue, approvals, tools,
  * workspace — lives here on this machine.
  */
-export async function startPiHost(config: PiHostConfig, options: { log?: HostLogger } = {}): Promise<PiHostApp> {
+export async function startAiuoHost(config: AiuoHostConfig, options: { log?: HostLogger } = {}): Promise<AiuoHostApp> {
   await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") await prepareAdminDirectory(config.dataDir);
   const log = options.log ?? createLogger({ dataDir: config.dataDir, minLevel: config.logLevel });
   const hostId = await loadOrCreateHostId(config.dataDir);
   const store = new FileCredentialStore(config.dataDir);
   const authenticator = new DeviceTokenAuthenticator(store);
-  const direct = isLoopbackAddress(config.host) ? undefined : { hostId, key: await loadOrCreateHostKey(config.dataDir) };
+  const direct = !isLoopbackAddress(config.host) || config.publicUrl
+    ? { hostId, key: await loadOrCreateHostKey(config.dataDir) }
+    : undefined;
 
   const state: { host: HostProcess | null; sidecar: AgentSidecar | null; stopping: boolean } = { host: null, sidecar: null, stopping: false };
   const getHost = () => state.host;
@@ -109,7 +116,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     localApprovalLifetimeMs: APPROVAL_REQUEST_TIMEOUT_MS,
   });
   const changed = (topic: string) => { agentHost.hub.publish({ scope: "host", kind: "host.changed", revision: 0, payload: { topic } }); };
-  const catalog = createPiHostCatalog({
+  const catalog = createAiuoHostCatalog({
     getHost, agentHost, runtime, launch, organization: createFileOrganization(config.dataDir),
     changed: (sessionId) => changed(sessionId ? "session" : "project"),
     log: (level, message) => log(level, message),
@@ -251,7 +258,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
         ready: { hostId, host: liveAddress.host, port: liveAddress.port, version: APP_VERSION, pairingProtocol: 1 },
         pairing,
         ...(direct ? { uri: formatPairingUri({
-          endpoints: endpoints(liveAddress), hostId, hostPublicKey: base64urlnopad.encode(direct.key.publicKey),
+          endpoints: pairingEndpoints(liveAddress, config.publicUrl), hostId, hostPublicKey: base64urlnopad.encode(direct.key.publicKey),
           pairingToken: pairing.token, expiresAt: pairing.expiresAt,
         }) } : {}),
       };
@@ -317,7 +324,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     }),
     catalog: catalog.catalog,
     admitTurn: catalog.admitTurn,
-    admin: createPiHostAdmin({ getHost, agentHost, changed }),
+    admin: createAiuoHostAdmin({ getHost, agentHost, changed }),
     devices: {
       list: async () => (await store.listDevices()).filter(({ revokedAt }) => !revokedAt).map(({ deviceId, label, roles, lastSeenAt, createdAt }) =>
         ({ id: deviceId, label, kind: "app" as const, roles, lastSeenAt: lastSeenAt ?? createdAt })),
@@ -327,7 +334,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     },
     ...(terminal ? { terminal } : {}),
   };
-  const server = new RacpServer({ agentHost, operations, authenticator, hostId, kind: "pi-host", serverVersion: APP_VERSION, log });
+  const server = new RacpServer({ agentHost, operations, authenticator, hostId, kind: "aiuo-host", serverVersion: APP_VERSION, log });
   let binding: WsBinding;
   try {
     binding = await bindRacpWebSocket({ server: server, authenticator, host: config.host, port: config.port, log, ...(direct ? { noise: direct } : {}) });
@@ -344,7 +351,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     await state.host?.dispose();
     throw error;
   }
-  log("info", "pi-host ready", { hostId, host: binding.address.host, port: binding.address.port, version: APP_VERSION, terminal: Boolean(terminal) });
+  log("info", "aiuo-host ready", { hostId, host: binding.address.host, port: binding.address.port, version: APP_VERSION, terminal: Boolean(terminal) });
 
   return {
     hostId,
@@ -358,7 +365,7 @@ export async function startPiHost(config: PiHostConfig, options: { log?: HostLog
     async stop() {
       if (state.stopping) return;
       state.stopping = true;
-      log("info", "pi-host stopping");
+      log("info", "aiuo-host stopping");
       await admin?.close();
       server.close();
       await binding.close();

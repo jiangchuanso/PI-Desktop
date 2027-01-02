@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { parseArgs, resolveConfig } from "./config.js";
+import { pairingEndpoints } from "./app.js";
 import { FileCredentialStore, loadOrCreateHostId } from "./credentials.js";
 
 const dirs: string[] = [];
@@ -12,7 +13,7 @@ afterEach(async () => {
 });
 
 async function tempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "pi-host-test-"));
+  const dir = await mkdtemp(join(tmpdir(), "aiuo-host-test-"));
   dirs.push(dir);
   return dir;
 }
@@ -26,6 +27,49 @@ describe("config", () => {
     expect(() => resolveConfig({ "host-core": "/bin/hc", sidecar: "/s.js", port: "abc" }, {})).toThrow(/invalid port/);
     expect(resolveConfig({ "host-core": "/bin/hc", sidecar: "/s.js", "log-level": "warn" }, {}).logLevel).toBe("warn");
   });
+
+  it("prefers AIUO_HOST_* environment variables and falls back to legacy PI_HOST_* variables", () => {
+    const legacy = resolveConfig(
+      { "host-core": "/bin/hc", sidecar: "/s.js" },
+      { PI_DESKTOP_DATA_DIR: "/legacy-data", PI_HOST_BIND: "0.0.0.0", PI_HOST_PORT: "9443", PI_HOST_BROWSE_ROOT: "/legacy-root", PI_HOST_LOG_LEVEL: "warn" },
+    );
+    expect(legacy).toMatchObject({ dataDir: "/legacy-data", host: "0.0.0.0", port: 9443, browseRoot: "/legacy-root", logLevel: "warn" });
+
+    const preferred = resolveConfig(
+      { "host-core": "/bin/hc", sidecar: "/s.js" },
+      {
+        AIUO_HOST_DATA_DIR: "/aiuo-data", PI_DESKTOP_DATA_DIR: "/legacy-data",
+        AIUO_HOST_BIND: "10.0.0.2", PI_HOST_BIND: "0.0.0.0",
+        AIUO_HOST_PORT: "9444", PI_HOST_PORT: "9443",
+        AIUO_HOST_BROWSE_ROOT: "/aiuo-root", PI_HOST_BROWSE_ROOT: "/legacy-root",
+        AIUO_HOST_LOG_LEVEL: "error", PI_HOST_LOG_LEVEL: "warn",
+      },
+    );
+    expect(preferred).toMatchObject({ dataDir: "/aiuo-data", host: "10.0.0.2", port: 9444, browseRoot: "/aiuo-root", logLevel: "error" });
+
+    const blankPreferred = resolveConfig(
+      { "host-core": "/bin/hc", sidecar: "/s.js" },
+      { AIUO_HOST_DATA_DIR: "", PI_DESKTOP_DATA_DIR: "/legacy-data", AIUO_HOST_PORT: "", PI_HOST_PORT: "9443" },
+    );
+    expect(blankPreferred).toMatchObject({ dataDir: "/legacy-data", port: 9443 });
+  });
+
+  it("normalizes --public-url / AIUO_HOST_PUBLIC_URL and builds public-first pairing endpoints", () => {
+    const fromFlag = resolveConfig({ "host-core": "/bin/hc", sidecar: "/s.js", "public-url": "host.example.com" }, {});
+    expect(fromFlag.publicUrl).toBe("https://host.example.com");
+
+    const fromEnv = resolveConfig({ "host-core": "/bin/hc", sidecar: "/s.js" }, { AIUO_HOST_PUBLIC_URL: "https://host.example.com:8443/v1/racp/ws" });
+    expect(fromEnv.publicUrl).toBe("https://host.example.com:8443");
+
+    expect(() => resolveConfig({ "host-core": "/bin/hc", sidecar: "/s.js", "public-url": "http://host.example.com" }, {})).toThrow(/invalid public url/);
+
+    expect(pairingEndpoints({ host: "127.0.0.1", port: 9443 }, "https://host.example.com")).toEqual(["wss://host.example.com/v1/racp/ws"]);
+    expect(pairingEndpoints({ host: "192.168.1.50", port: 9443 }, "https://host.example.com")).toEqual([
+      "wss://host.example.com/v1/racp/ws",
+      "ws://192.168.1.50:9443/v1/racp/ws",
+    ]);
+    expect(pairingEndpoints({ host: "192.168.1.50", port: 9443 })).toEqual(["ws://192.168.1.50:9443/v1/racp/ws"]);
+  });
 });
 
 describe("identity and credentials", () => {
@@ -34,7 +78,7 @@ describe("identity and credentials", () => {
     const first = await loadOrCreateHostId(dir);
     expect(first.startsWith("host_")).toBe(true);
     expect(await loadOrCreateHostId(dir)).toBe(first);
-    const info = await stat(join(dir, "pi-host", "identity.json"));
+    const info = await stat(join(dir, "aiuo-host", "identity.json"));
     expect(info.mode & 0o077).toBe(0);
   });
 
@@ -44,11 +88,11 @@ describe("identity and credentials", () => {
     await store.saveDevice({ deviceId: "dev_1", label: "laptop", roles: ["owner"], tokenHash: "ab".repeat(32), createdAt: "2026-09-18T00:00:00.000Z" });
     await store.savePairing({ tokenHash: "cd".repeat(32), expiresAt: new Date(Date.now() + 60_000).toISOString() });
     await store.savePairing({ tokenHash: "ef".repeat(32), expiresAt: "2000-01-01T00:00:00.000Z" });
-    const raw = await readFile(join(dir, "pi-host", "credentials.json"), "utf8");
+    const raw = await readFile(join(dir, "aiuo-host", "credentials.json"), "utf8");
     expect(raw).not.toContain("pdt1.");
     expect(raw).toContain("ab".repeat(32));
     expect(raw).not.toContain("ef".repeat(32));
-    const info = await stat(join(dir, "pi-host", "credentials.json"));
+    const info = await stat(join(dir, "aiuo-host", "credentials.json"));
     expect(info.mode & 0o077).toBe(0);
 
     const reloaded = new FileCredentialStore(dir);

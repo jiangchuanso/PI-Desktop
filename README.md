@@ -397,7 +397,7 @@ You can:
 
 Leave PI-Desktop running and pick up the same work from a phone, tablet, or another computer's browser — via the native **[AIUO Mobile App](https://github.com/AIUO-Net/aiuo-app)** (iOS / Android, end-to-end encrypted RACP over Noise) or directly in the browser on the same network.
 
-* **Native mobile app:** Pair iOS / Android with PI-Desktop or `pi-host` using **[AIUO](https://github.com/AIUO-Net/aiuo-app)** ([Download](https://github.com/AIUO-Net/aiuo-app/releases/latest))
+* **Native mobile app:** Pair iOS / Android with PI-Desktop or `aiuo-host` using **[AIUO](https://github.com/AIUO-Net/aiuo-app)** ([Download](https://github.com/AIUO-Net/aiuo-app/releases/latest))
 * **Browser WebUI:** Turn on **Settings → System → LAN WebUI** — it is off by default
 * Pair a browser by scanning a QR code or entering a one-time 6-digit code
 * Browse, search, and organize projects and sessions
@@ -425,6 +425,7 @@ Newly paired browsers get **Full control** by default. They can run commands, ma
 1. Under **Settings → System → Public WebUI**, turn on **Allow public access** and set a unique password of at least 15 characters. This is off by default and does not require LAN WebUI.
 2. On the **same computer**, point a dedicated HTTPS site at the displayed loopback upstream, not the LAN port. Use a trusted certificate for your domain or IP. No address registration is needed, including when the address changes.
 3. Open your own HTTPS URL and sign in with the password, not a pairing code. Changing the address requires a fresh sign-in. PI-Desktop does not provide a domain, certificate or tunnel.
+4. For the **AIUO phone app**, click **Pair phone app** in the same **Public WebUI** section, enter your HTTPS domain (for example `https://pi.example.com`), and scan the QR code — no LAN pairing or manual address edit required.
 
 Example Nginx `location` inside an **HTTPS-only** server, using the default upstream. Forward WebSocket upgrades so the WebUI can connect. Preserve the original `Origin` and `Host` (including any port), overwrite the forwarded scheme at the TLS proxy, and append the real client address to `X-Forwarded-For`:
 

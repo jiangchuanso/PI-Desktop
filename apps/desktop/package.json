@@ -1,6 +1,6 @@
 {
   "name": "@pi-desktop/desktop",
-  "version": "0.26.0-beta.4",
+  "version": "0.26.0-beta.7",
   "desktopName": "pi-desktop.desktop",
   "private": true,
   "description": "PI-Desktop Electron application",
@@ -99,7 +99,7 @@
         "repo": "PI-Desktop"
       }
     ],
-    "afterPack": "../../scripts/verify-windows-distribution.cjs",
+    "afterPack": "./build/verify-windows-distribution.cjs",
     "extraMetadata": {
       "piDistribution": "installed"
     },
